@@ -60,6 +60,10 @@ def categorize(rt):
              "LEASES_FROM", "BACKSTOPS", "CHIP_CUSTOMER_OF", "WARRANT_TO", "ACQUIRED_BY",
              "PLACEMENT_AGENT_FOR", "SPV_INVESTS_IN"):
         return "FINANCIAL"
+    # 10-K major customers (10%+ of revenue) and sole/key suppliers
+    # (tenk_customers.py, 2026-11-28): a disclosed commercial dependency
+    if r == "SUPPLIES":
+        return "FINANCIAL"
     if r == "SAME_ORG_OVERLAP":
         return "SAME_ORG_OVERLAP"
     if r == "SAME_SCHOOL_OVERLAP":
