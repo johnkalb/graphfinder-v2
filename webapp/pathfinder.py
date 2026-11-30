@@ -479,13 +479,16 @@ def _create_path_process_pool():
     import concurrent.futures
     import multiprocessing
     ctx = multiprocessing.get_context("fork")
-    _path_process_pool = concurrent.futures.ProcessPoolExecutor(max_workers=4, mp_context=ctx)
-    # Fork all 4 workers now, not on the first path request: with "fork",
+    # 2 workers since 2026-11-30 (was 4): each forked worker can end up with
+    # private copies of shared pages, and traffic is ~125 requests a day
+    pool = concurrent.futures.ProcessPoolExecutor(max_workers=2, mp_context=ctx)
+    # Fork both workers now, not on the first path request: with "fork",
     # Python 3.12 launches every worker on the first submit, and until
     # 2026-11-29 that was whichever visitor searched first, by which time the
     # parent had grown (detail tables etc.) and the workers inherited it.
-    _path_process_pool.submit(int).result()
-    logger.info("path process pool created (4 workers, fork)")
+    pool.submit(int).result()
+    _path_process_pool = pool   # only once the workers exist
+    logger.warning("path process pool created (2 workers, fork)")
 
 
 def _prebuild_path_lookups():
@@ -518,8 +521,6 @@ async def _warm_up_graph():
         if _PATHFINDER_BACKEND == "igraph":
             await loop.run_in_executor(None, _load_igraph)
             await loop.run_in_executor(None, _prebuild_path_lookups)
-            _freeze_loaded_data()   # before the fork, so workers share the pages too
-            _create_path_process_pool()
         elif _PATHFINDER_BACKEND == "pgrouting":
             pass  # graph lives in Postgres; nothing to warm up in-process
         else:
@@ -527,10 +528,18 @@ async def _warm_up_graph():
     except Exception:
         logger.exception("background graph warm-up failed")
         _graph_load_error = "graph warm-up failed (see server logs)"
-    # detail tables after the graph (and after the path pool has forked, so
-    # the workers never inherit a half-written SQLite connection)
     await loop.run_in_executor(None, _load_detail_tables)
     _freeze_loaded_data()
+    # Fork the path workers last (2026-11-30): pages the parent writes after
+    # the fork are copied once per worker, so loading the detail tables
+    # after forking cost ~1 GB. The workers never touch the detail store's
+    # SQLite connection (path search reads only the graph and lookups).
+    # Until the pool exists, path requests run inline (see the routes).
+    if _PATHFINDER_BACKEND == "igraph" and _graph_load_error is None:
+        try:
+            _create_path_process_pool()
+        except Exception:
+            logger.exception("path process pool failed to start; path searches run inline")
 
 
 def _freeze_loaded_data():
