@@ -480,7 +480,26 @@ def _create_path_process_pool():
     import multiprocessing
     ctx = multiprocessing.get_context("fork")
     _path_process_pool = concurrent.futures.ProcessPoolExecutor(max_workers=4, mp_context=ctx)
+    # Fork all 4 workers now, not on the first path request: with "fork",
+    # Python 3.12 launches every worker on the first submit, and until
+    # 2026-11-29 that was whichever visitor searched first, by which time the
+    # parent had grown (detail tables etc.) and the workers inherited it.
+    _path_process_pool.submit(int).result()
     logger.info("path process pool created (4 workers, fork)")
+
+
+def _prebuild_path_lookups():
+    """Build in the parent, before the fork, every lazy table a path search
+    reads, so the workers share them instead of each building its own.
+    Until 2026-11-29 each worker built them on its first search: the 3.7M-name
+    node lookup, and the SCI map, a loop over all 1.8M search-index entries.
+    Under fork that loop also bumps the refcount of every entry, so each
+    worker privately copied the whole search index (~3 GB per worker on
+    prod). Three demo searches in a row then went past the 16 GB container
+    and the kernel killed the app (exit 128, the 504s on 2026-11-29)."""
+    _load_node_lookup()
+    _load_deceased()
+    _get_node_sci("")
 
 
 async def _warm_up_graph():
@@ -498,6 +517,7 @@ async def _warm_up_graph():
     try:
         if _PATHFINDER_BACKEND == "igraph":
             await loop.run_in_executor(None, _load_igraph)
+            await loop.run_in_executor(None, _prebuild_path_lookups)
             _freeze_loaded_data()   # before the fork, so workers share the pages too
             _create_path_process_pool()
         elif _PATHFINDER_BACKEND == "pgrouting":
