@@ -89,9 +89,17 @@ def main():
 
     with gzip.open(SCORED, "rt", encoding="utf-8") as f:
         d = json.load(f)
-    nodes = d["nodes"]
+    # The site's igraph (pathfinder._load_igraph) gives a repeated name ONE
+    # vertex, at its first appearance; match that order exactly (51 repeats
+    # on 2026-11-30), or the site rejects the file as from another build.
+    name_idx, remap, nodes = {}, np.empty(len(d["nodes"]), dtype=np.int64), []
+    for k, s in enumerate(d["nodes"]):
+        i = name_idx.get(s)
+        if i is None:
+            i = name_idx[s] = len(nodes)
+            nodes.append(s)
+        remap[k] = i
     n = len(nodes)
-    name_idx = {s: i for i, s in enumerate(nodes)}
     world = np.full(n, -1, dtype=np.int16)
     placed = 0
     with gzip.open(MEMBERS, "rt", encoding="utf-8") as f:
@@ -106,8 +114,8 @@ def main():
     log("people placed", placed, "of", n, "nodes;", len(level1), "worlds")
 
     # organizations (and anyone unplaced): the world most of their placed neighbours are in
-    e = np.array([(u, v) for u, v, p, c in d["edges"]], dtype=np.int64)
-    del d
+    e = remap[np.array([(u, v) for u, v, p, c in d["edges"]], dtype=np.int64)]
+    del d, remap
     a, b = np.concatenate([e[:, 0], e[:, 1]]), np.concatenate([e[:, 1], e[:, 0]])
     del e
     keep = (world[a] < 0) & (world[b] >= 0)
