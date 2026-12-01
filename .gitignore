@@ -73,3 +73,4 @@ data/congress_ties_candidate.pkl.gz
 /webapp/data/group_rankings.json.gz
 /webapp/data/search_index.json.gz
 /webapp/data/verified_people.json.gz
+/webapp/data/worlds_data.json.gz

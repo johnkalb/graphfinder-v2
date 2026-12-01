@@ -4306,6 +4306,10 @@ try:
     import contrib as _contrib
 except ImportError:
     from webapp import contrib as _contrib
+try:
+    import worlds as _worlds
+except ImportError:
+    from webapp import worlds as _worlds
 
 # A user's own links are strong ties in THEIR searches (they know these people,
 # decision 15); everyone else sees public self-reported links at the weak
@@ -4683,6 +4687,61 @@ async def my_reach(request: Request, target: str = Query(..., max_length=300)):
     loop = asyncio.get_event_loop()
     res = await loop.run_in_executor(None, _reach_via_contacts, owner, contacts, target, 3, affs)
     return _drop_removed_link_paths(res)
+
+
+# --- "Which worlds do your links reach?" (2026-11-30): see worlds.py and
+# build_worlds_data.py. Descriptive only -- no ranking against public figures
+# (that flattered every user; see build_worlds_data.py). Loaded on first use in
+# the web process only, never in the path workers (forked before this runs),
+# and held as one numpy array -- no per-node Python objects (project_demo_oom_fix).
+_WORLDS_PATH = DATA_DIR / "worlds_data.json.gz"
+_worlds_data = None
+_worlds_mtime = None
+_worlds_lock = threading.Lock()
+
+
+def _load_worlds_data():
+    """The worlds data, or None if missing or built from a different graph."""
+    global _worlds_data, _worlds_mtime
+    try:
+        mtime = _WORLDS_PATH.stat().st_mtime
+    except OSError:
+        return None
+    with _worlds_lock:
+        if _worlds_data is None or mtime != _worlds_mtime:
+            try:
+                d = _worlds.WorldsData.load(_WORLDS_PATH)
+            except Exception:
+                logger.exception("worlds data failed to load")
+                return None
+            _worlds_data, _worlds_mtime = d, mtime
+    _load_igraph()
+    if not _igraph_nodes or not _worlds_data.matches(_igraph_nodes):
+        logger.warning("worlds data is from a different graph build; 'Which worlds' unavailable")
+        return None
+    return _worlds_data
+
+
+def _worlds_for(contacts, affs):
+    data = _load_worlds_data()
+    if data is None:
+        return {"error": "Not available right now; please try again after tonight's update."}
+    entries = {}
+    for i, e in _reach_entries(contacts, affs).items():
+        aff = e.get("aff")
+        entries[i] = ("your time at " + aff["org"]) if aff else _get_label(e["node"])
+    return _worlds.summarize(data, entries)
+
+
+@app.get("/api/my/worlds")
+async def my_worlds(request: Request):
+    email, err = _ml_guard(request)
+    if err:
+        return err
+    contacts = _ml.list_links(_ml_db(), email)
+    affs = _contrib.list_affiliations(_ml_db(), email) if _contrib_enabled(email) else []
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, _worlds_for, contacts, affs)
 
 
 # --- Getting users to help build the graph, Phase 1 (contrib.py, 2026-11-27) ---
@@ -7160,6 +7219,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         </div>
         <div id="reach-result" class="psi-note ml-result" data-input="reach-target"></div>
       </div>
+      <div class="ml-card">
+        <div class="ml-card-head"><strong>Which worlds do your links reach?</strong> (new): the network falls on its own
+          into a few hundred worlds, groups of people linked far more to each other than to anyone outside. Links that
+          reach several worlds open doors that a bigger network inside one world does not.</div>
+        <button onclick="myWorlds()" style="margin:6px 0;">Show my worlds</button>
+        <div id="worlds-result" class="psi-note"></div>
+      </div>
       <div class="ml-card" data-paid>
         <div class="ml-card-head"><strong>Explore records</strong> (preview): the details behind links &mdash; donors and amounts, PAC money,
           campaign vendors, boards and officers, lobbying. Donations and roles of a <em>person</em> are shown only for
@@ -8749,6 +8815,34 @@ async function myReach() {
   mlSet(out, d.paths.map((p, i) =>
     `<div style="margin:4px 0;"><strong>${i === 0 ? 'Best route' : 'Alternative'}</strong> (${p.length} step${p.length === 1 ? '' : 's'}, via ${p.via_affiliation ? 'your time at ' + escHtml(p.path[0].affiliation ? (p.path[0].affiliation.org + (p.path[0].affiliation.years ? ' (' + p.path[0].affiliation.years + ')' : '')) : p.via_affiliation) : escHtml(p.via_contact)}): `
     + p.path.map(s => s.you ? '<strong>You</strong>' : escHtml(s.label || s.node)).join(' → ') + '</div>').join(''));
+}
+
+// "Which worlds do your links reach?" -- descriptive, no ranking (worlds.py).
+async function myWorlds() {
+  const out = document.getElementById('worlds-result');
+  out.textContent = 'Looking up your worlds…';
+  const r = await fetch('/api/my/worlds').catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok || d.error) { out.textContent = d.error || d.detail || 'Could not work this out right now.'; return; }
+  const addMore = 'Use <strong>Check My Contacts</strong> above: your address book is checked in your browser and never uploaded or stored. '
+    + 'You choose which matches to add, and whether each one is visible to other members.';
+  if (!d.worlds.length) {
+    out.innerHTML = (d.links ? `None of your ${d.links} link${d.links === 1 ? '' : 's'} sits in a world yet. ` : 'You have no links in the graph yet. ') + addMore;
+    return;
+  }
+  const n = d.worlds.length;
+  const list = (a) => a.map(escHtml).join(', ');
+  out.innerHTML = `<div style="margin:6px 0;">Your ${d.links} link${d.links === 1 ? '' : 's'} reach <strong>${n}</strong> of the network's ${d.total_worlds} worlds.`
+    + (d.outside ? ` ${d.outside} sit outside any world.` : '') + '</div>'
+    + d.worlds.map(w => `<div style="margin:8px 0;padding:6px 8px;border-left:3px solid #1f6feb;">`
+      + `<div><strong>${w.orgs.length ? list(w.orgs.slice(0, 3)) : 'A world of ' + w.people.toLocaleString() + ' people'}</strong>`
+      + ` <span style="color:#8b949e;font-size:0.8rem;">${w.people.toLocaleString()} people</span></div>`
+      + (w.names.length ? `<div style="font-size:0.85rem;">Best-known: ${list(w.names)}</div>` : '')
+      + `<div style="font-size:0.85rem;">You reach it through ${list(w.via)}${w.links > w.via.length ? ` and ${w.links - w.via.length} more` : ''}.</div></div>`).join('')
+    + `<div class="psi-note" style="font-size:0.8rem;">Worlds are found by the network itself, not by us: groups whose members link mostly to each other. `
+    + `Each is named by the organizations most typical of it. Contacts with common names may land on a namesake; fix those in My links with "Wrong person". `
+    + `Updated ${escHtml(d.generated || '')}.</div>`
+    + `<div class="psi-note" style="font-size:0.8rem;">To reach more worlds: ${addMore}</div>`;
 }
 
 async function myLinksExisting(yes) {

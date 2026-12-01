@@ -63,6 +63,10 @@
   "webapp/data/verified_people.json.gz": {
    "sha256": "1e6ed018e16aadec06a3f162e8f988d85d9cce7345e646ab761636a4e3352627",
    "size": 1530285
+  },
+  "webapp/data/worlds_data.json.gz": {
+   "sha256": "1965e0b24a6ec8dbda1a18bce64776e600b8375f339f8a8a3a830bdf029e049d",
+   "size": 2483173
   }
  }
 }
