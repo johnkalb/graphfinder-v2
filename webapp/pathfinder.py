@@ -4229,6 +4229,21 @@ def _graph_size_words():
     return "7.5 million", "3.5 million"
 
 
+# Cloudflare Web Analytics (2026-12-04). Automatic injection was on for
+# hooconnex.com but never reached the pages (0 views recorded), so the
+# snippet is added here instead, on the public pages only (/welcome, /demo,
+# /request-access). The token is public by design; it ends up in the page.
+_CF_WEB_ANALYTICS_TOKEN = os.environ.get("CF_WEB_ANALYTICS_TOKEN", "011ed3625a2d464cb9cebcdc6ad334c0")
+
+
+def _with_web_analytics(page: str, request: Request) -> str:
+    if not _CF_WEB_ANALYTICS_TOKEN or not _is_hooconnex(request) or "</body>" not in page:
+        return page
+    snippet = ("<script defer src=\"https://static.cloudflareinsights.com/beacon.min.js\" "
+               f"data-cf-beacon='{{\"token\": \"{html.escape(_CF_WEB_ANALYTICS_TOKEN)}\"}}'></script>")
+    return page.replace("</body>", snippet + "</body>", 1)
+
+
 @app.get("/demo", response_class=HTMLResponse)
 async def demo_page(request: Request):
     try:
@@ -4241,6 +4256,7 @@ async def demo_page(request: Request):
                              ("<body><main>", '<body><main><p style="margin:0 0 1rem"><a href="/welcome" '
                                               'style="color:var(--accent);text-decoration:none">&larr; hooconnex</a></p>')):
                 page = page.replace(old, new)
+        page = _with_web_analytics(page, request)
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
     except Exception:
         logger.exception("demo page failed to load")
@@ -4262,6 +4278,7 @@ async def welcome_page(request: Request):
         return RedirectResponse("/request-access", status_code=302)
     edges, nodes = _graph_size_words()
     page = page.replace("__EDGES__", edges).replace("__NODES__", nodes)
+    page = _with_web_analytics(page, request)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
@@ -6132,7 +6149,7 @@ async def request_access_page(request: Request):
         page = page.replace("__TURNSTILE_WIDGET__", f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>')
     else:
         page = page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
-    return HTMLResponse(page)
+    return HTMLResponse(_with_web_analytics(page, request))
 
 
 @app.post("/request-access/submit")
