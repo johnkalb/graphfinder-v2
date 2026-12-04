@@ -4244,6 +4244,19 @@ def _with_web_analytics(page: str, request: Request) -> str:
     return page.replace("</body>", snippet + "</body>", 1)
 
 
+# Images for social posts (2026-12-04). Under /demo/ so Cloudflare Access's
+# existing /demo bypass lets Facebook and Buffer fetch them logged out.
+_PUBLIC_IMG_DIR = Path(__file__).with_name("public_img")
+
+
+@app.get("/demo/img/{name}")
+async def demo_public_image(name: str):
+    if not re.fullmatch(r"[a-z0-9-]+\.png", name) or not (_PUBLIC_IMG_DIR / name).is_file():
+        return PlainTextResponse("Not found", status_code=404)
+    return FileResponse(_PUBLIC_IMG_DIR / name, media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/demo", response_class=HTMLResponse)
 async def demo_page(request: Request):
     try:
