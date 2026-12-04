@@ -1,0 +1,340 @@
+{
+ "score": {
+  "reference_figures": 3519,
+  "central_z": -0.287,
+  "spanning_z": 2.331,
+  "central_pct": 45.1,
+  "spanning_pct": 100.0,
+  "links": 53,
+  "fine_communities_reached": 22
+ },
+ "worlds": [
+  {
+   "world": 9,
+   "best_known": "Elon Musk",
+   "nodes_in_world": 12383,
+   "via": [
+    "Big Clouds Investments, LLC",
+    "DITTO.ME, INC.",
+    "FITBIT, INC. (in 2008–2011)",
+    "Fulsome Creek Investments, LLC",
+    "Keep Holdings, Inc.",
+    "Kwedit, Inc.",
+    "NeoSensory, Inc.",
+    "NeoSensory, Inc. (in 2012–2015)",
+    "NeoSensory, Inc. (in 2016–2019)",
+    "Palaran Inc.",
+    "SoFar Ocean Technologies, Inc.",
+    "SonicSensory, Inc.",
+    "Spoondrift Technologies, Inc.",
+    "True Ventures II-A, L.P.",
+    "True Ventures III, L.P.",
+    "True Ventures III-A, L.P.",
+    "True Ventures IV, L.P.",
+    "True Ventures IV-A, L.P.",
+    "True Ventures SPV I, L.P.",
+    "True Ventures Select I, L.P.",
+    "True Ventures Select II, L.P.",
+    "True Ventures V, L.P.",
+    "True Ventures V-A, L.P.",
+    "scanR Inc"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "CO_OFFICER",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "True Ventures funds",
+    "Fitbit",
+    "Big Clouds Investments",
+    "Ditto.me",
+    "Fulsome Creek Investments",
+    "Keep Holdings",
+    "Kwedit",
+    "NeoSensory",
+    "Palaran",
+    "SoFar Ocean Technologies",
+    "SonicSensory",
+    "Spoondrift Technologies",
+    "scanR"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 0,
+   "best_known": "Barack Obama",
+   "nodes_in_world": 569624,
+   "via": [
+    "AK Networks, Inc.",
+    "AdKeeper Inc.",
+    "Biden Victory Fund",
+    "Ernesta Home, Inc.",
+    "HARRIS VICTORY FUND",
+    "Madison Color, Inc.",
+    "Madison Reed, Inc.",
+    "Madison Reed, Inc. (in 2012–2015)",
+    "Peloton Interactive, Inc. (in 2012–2015)",
+    "Peloton Interactive, Inc. (in 2016–2019)",
+    "Vurve Inc."
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "DONATION",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "Peloton",
+    "Madison Reed",
+    "AK Networks",
+    "AdKeeper",
+    "Ernesta Home",
+    "Madison Color",
+    "Vurve"
+   ],
+   "via_donations": [
+    "Biden Victory Fund",
+    "HARRIS VICTORY FUND"
+   ]
+  },
+  {
+   "world": 183,
+   "best_known": "Corey O'Connor",
+   "nodes_in_world": 3668,
+   "via": [
+    "FITBIT, INC.",
+    "FITBIT, INC. (in 2012–2015)",
+    "FITBIT, INC. (in 2016–2019)"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "Fitbit"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 67,
+   "best_known": "Mark Limbaugh",
+   "nodes_in_world": 6008,
+   "via": [
+    "Ginger.io, Inc.",
+    "Ginger.io, Inc. (in 2008–2011)",
+    "Ginger.io, Inc. (in 2012–2015)"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "Ginger.io"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 12,
+   "best_known": "Mathew Lapinski",
+   "nodes_in_world": 73450,
+   "via": [
+    "Peloton Interactive, Inc.",
+    "WILD SALMON CENTER"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "Peloton",
+    "Wild Salmon Center"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 140,
+   "best_known": "Thomas Kurian",
+   "nodes_in_world": 5682,
+   "via": [
+    "BrightRoll Inc",
+    "BrightRoll Inc (in 2008–2011)"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "BrightRoll"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 152,
+   "best_known": "Richard Socher",
+   "nodes_in_world": 10374,
+   "via": [
+    "MYSTERY TACKLE BOX, INC.",
+    "MYSTERY TACKLE BOX, INC. (in 2020–2023)"
+   ],
+   "kinds": [
+    "CO_DIRECTOR",
+    "ORG_AFFILIATION"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "Mystery Tackle Box"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 58,
+   "best_known": "Timothy R. Parry",
+   "nodes_in_world": 29978,
+   "via": [
+    "MILO.COM INC."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "Milo.com"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 91,
+   "best_known": "Justin Ishbia",
+   "nodes_in_world": 6967,
+   "via": [
+    "PINGPIN, INC."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "Pingpin"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 14,
+   "best_known": "Sam Yagan",
+   "nodes_in_world": 6694,
+   "via": [
+    "GIGA OMNI MEDIA, INC."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "GigaOm"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 49,
+   "best_known": "Helen A. Crowley",
+   "nodes_in_world": 7452,
+   "via": [
+    "Cloverpop, Inc."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "Cloverpop"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 22,
+   "best_known": "Lior Susan",
+   "nodes_in_world": 115405,
+   "via": [
+    "Murj, Inc."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "high",
+   "via_companies": [
+    "Murj"
+   ],
+   "via_donations": []
+  },
+  {
+   "world": 15,
+   "best_known": "Iqbaljit Kahlon",
+   "nodes_in_world": 17509,
+   "via": [
+    "Dahlia Labs, Inc."
+   ],
+   "kinds": [
+    "CO_DIRECTOR"
+   ],
+   "label_confidence": "low",
+   "via_companies": [
+    "Dahlia Labs"
+   ],
+   "via_donations": []
+  }
+ ],
+ "six_degrees": {
+  "verified_figures": 31164,
+  "sources_sampled": 1000,
+  "all_links": {
+   "pairs_sampled": 31163000,
+   "connected_share": 0.9995,
+   "mean_steps": 4.65,
+   "median_steps": 5,
+   "share_within_6": 0.9796,
+   "max_steps": 11,
+   "histogram": {
+    "1": 3111,
+    "2": 650516,
+    "3": 2691655,
+    "4": 11839562,
+    "5": 8343407,
+    "6": 6981835,
+    "7": 514566,
+    "8": 119950,
+    "9": 2057,
+    "10": 339,
+    "11": 2
+   }
+  },
+  "without_donation_only_links": {
+   "pairs_sampled": 31163000,
+   "connected_share": 0.9991,
+   "mean_steps": 5.08,
+   "median_steps": 5,
+   "share_within_6": 0.9485,
+   "max_steps": 12,
+   "histogram": {
+    "1": 1121,
+    "2": 161846,
+    "3": 1041014,
+    "4": 8692660,
+    "5": 9330306,
+    "6": 10304673,
+    "7": 1294188,
+    "8": 298957,
+    "9": 8635,
+    "10": 1572,
+    "11": 22,
+    "12": 6
+   }
+  }
+ },
+ "graph_sha256": "084d6ca8f19c83c32a979a583d7e6a31903882f1c76f8d230847a80ba7d8e901"
+}
