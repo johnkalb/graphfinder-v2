@@ -80,7 +80,7 @@ async def log_requests(request: Request, call_next):
         path.startswith("/api/debug/") or path in ("/admin", "/analytics", "/api/analytics")
         or path.startswith("/api/service/")
     )
-    if path not in ["/health", "/metrics", "/meminfo", "/debug", "/loadgraph"] and not _is_dev_only_path:
+    if path not in ["/health", "/ready", "/metrics", "/meminfo", "/debug", "/loadgraph"] and not _is_dev_only_path:
         _log_anonymous_event(session_id, "request", {
             "method": request.method,
             "path": path,
@@ -108,7 +108,7 @@ def _allowed_hosts() -> set:
 @app.middleware("http")
 async def only_known_hosts(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].strip().lower()
-    if request.url.path != "/health" and host not in _allowed_hosts():
+    if request.url.path not in ("/health", "/ready") and host not in _allowed_hosts():
         return PlainTextResponse("Not found", status_code=404)
     return await call_next(request)
 
@@ -517,6 +517,17 @@ async def _warm_up_graph():
     global _graph_load_error
     import asyncio
     loop = asyncio.get_event_loop()
+    # Search index first (2026-12-04): it used to load inline in startup(),
+    # but at ~90s it kept uvicorn from opening port 8000, so DO's readiness
+    # check failed and the 2 and 4 Dec deploys were rolled back. Loading it
+    # here lets the port open at once. It still loads before the graph and
+    # before the path workers fork, so they share it as before. A request
+    # that needs it meanwhile waits on _search_load_lock (see _load_search()).
+    try:
+        await loop.run_in_executor(None, _load_search)
+    except Exception:
+        logger.exception("background search index load failed")
+    _freeze_loaded_data()
     try:
         if _PATHFINDER_BACKEND == "igraph":
             await loop.run_in_executor(None, _load_igraph)
@@ -555,15 +566,14 @@ def _freeze_loaded_data():
 
 @app.on_event("startup")
 async def startup():
-    """Load the search index inline (fast, satisfies the health check);
-    kick off the graph load as a background task so it warms up without
-    blocking startup or any other request."""
+    """Keep this fast: uvicorn opens the port only after it returns, and DO
+    fails the deploy if the port isn't open in time. The search index and
+    graph load in a background task (_warm_up_graph()); /ready reports
+    when they're done."""
     init_submission_db(str(DATA_DIR / "test_department.db"))
     init_ops_db(str(DATA_DIR / "ops_metrics.db"))
     init_legal_compliance_db(str(DATA_DIR / "legal_compliance.db"))
     init_mentioned_with_cache_db(str(DATA_DIR / "mentioned_with_cache.db"))
-    _load_search()
-    _freeze_loaded_data()
     import asyncio
     asyncio.create_task(_warm_up_graph())
     asyncio.create_task(_qa_worker_loop())
@@ -678,6 +688,19 @@ async def loadgraph():
 @app.get("/health")
 async def health():
     return {"ok": True}
+
+
+@app.get("/ready")
+async def ready():
+    """200 once the search index and graph are loaded, 503 while they're
+    still warming up. Usable as an HTTP readiness check, or by testers and
+    monitors to tell a cold start from an outage."""
+    search_ok = _search_index is not None
+    graph_ok = _graph_backend_ready()
+    body = {"ready": search_ok and graph_ok, "search_index": search_ok, "graph": graph_ok}
+    if _graph_load_error:
+        body["error"] = _graph_load_error
+    return JSONResponse(status_code=200 if body["ready"] else 503, content=body)
 
 @app.get("/debug")
 async def debug():
