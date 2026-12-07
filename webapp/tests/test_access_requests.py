@@ -325,3 +325,66 @@ def test_user_count_unions_all_allow_policies(monkeypatch):
 
 def test_request_page_mentions_limited_spots(client):
     assert "small group of early users" in client.get("/request-access").text
+
+
+# --- hooconnex auto-approval (2026-12-07) -------------------------------------
+
+HOO = {"host": "hooconnex.com"}
+
+
+@pytest.fixture
+def auto_on(monkeypatch, tester_data_dir):
+    monkeypatch.setattr(pf, "_CF_ACCESS_POLICY_ID_HOOCONNEX", "hoo-policy")
+    monkeypatch.setattr(pf, "_AUTO_APPROVE_LIMIT", 2)
+    conn = sqlite3.connect(str(tester_data_dir / "test_department.db"))
+    conn.execute("UPDATE service_items SET reviewed_by = 'earlier' WHERE reviewed_by = 'auto-approve'")
+    conn.commit()
+    conn.close()
+
+
+def _auto_submit(client, email, allow=(True, "added to the allow-list"), host=HOO):
+    with patch("pathfinder._cf_access_user_count", return_value=5), \
+            patch("pathfinder._cf_access_allow_email", return_value=allow) as cf, \
+            patch("pathfinder._send_access_approved_email", return_value={"success": True}) as mail, \
+            patch("pathfinder._notify_telegram") as tg, patch("pathfinder._notify_operator_of_new_submission"):
+        r = client.post("/request-access/submit", json={"email": email}, headers=host)
+    return r, cf, mail, tg
+
+
+def test_auto_approves_first_n_then_waitlists(client, tester_data_dir, auto_on):
+    for i in (1, 2):
+        r, cf, mail, tg = _auto_submit(client, f"auto{i}@example.org")
+        assert r.json()["message"].startswith("You're in!")
+        cf.assert_called_once_with(f"auto{i}@example.org", "hoo-policy")
+        mail.assert_called_once_with(f"auto{i}@example.org", "hooconnex.com")
+        assert f"AUTO-APPROVED ({i} of 2)" in tg.call_args[0][0]
+        row = _access_rows(tester_data_dir, f"auto{i}@example.org")[0]
+        assert row["status"] == "approved" and row["reviewed_by"] == "auto-approve"
+    r, cf, mail, tg = _auto_submit(client, "auto3@example.org")
+    assert r.json()["message"].startswith("Sorry, hooconnex.com is full")
+    cf.assert_not_called() and mail.assert_not_called()
+    row = _access_rows(tester_data_dir, "auto3@example.org")[0]
+    assert row["status"] == "new" and row["subject"].startswith("Waiting list: ")
+    assert "All 2 auto-approvals used" in tg.call_args[0][0]
+
+
+def test_auto_approve_failure_leaves_request_for_review(client, tester_data_dir, auto_on):
+    r, cf, mail, tg = _auto_submit(client, "cffail@example.org", allow=(False, "boom"))
+    assert r.json()["message"].startswith("Thanks!")
+    mail.assert_not_called()
+    assert _access_rows(tester_data_dir, "cffail@example.org")[0]["status"] == "new"
+    assert "Auto-approve FAILED" in tg.call_args[0][0]
+
+
+def test_sixdegrees_requests_never_auto_approved(client, tester_data_dir, auto_on):
+    r, cf, mail, tg = _auto_submit(client, "sixd@example.org", host={})
+    assert r.json()["message"].startswith("Thanks!")
+    cf.assert_not_called()
+    assert _access_rows(tester_data_dir, "sixd@example.org")[0]["status"] == "new"
+
+
+def test_auto_approve_off_when_limit_zero(client, tester_data_dir, auto_on, monkeypatch):
+    monkeypatch.setattr(pf, "_AUTO_APPROVE_LIMIT", 0)
+    r, cf, mail, tg = _auto_submit(client, "manual@example.org")
+    assert r.json()["message"].startswith("Thanks!")
+    cf.assert_not_called()

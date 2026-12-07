@@ -3942,6 +3942,15 @@ def _cf_access_allow_email(email: str, policy_id: Optional[str] = None) -> tuple
 _ACCESS_SEAT_CAP = int(os.environ.get("ACCESS_SEAT_CAP", "45"))
 _access_user_count_cache = {"at": 0.0, "count": None}
 
+# Auto-approval for hooconnex.com (2026-12-07, Facebook boost test): the first
+# AUTO_APPROVE_LIMIT requests are approved on the spot (added to the hooconnex
+# Access policy, approval email sent). Once that many have been auto-approved,
+# new hooconnex requests go on the waiting list. 0 = off (manual review).
+# Counted from rows with reviewed_by = 'auto-approve', so restarts don't reset
+# it. sixdegrees.net requests are never auto-approved.
+_AUTO_APPROVE_LIMIT = int(os.environ.get("AUTO_APPROVE_LIMIT", "20"))
+_AUTO_APPROVER = "auto-approve"
+
 
 def _cf_access_user_count() -> Optional[int]:
     """Unique emails across the account's allow policies, cached 5 minutes.
@@ -6191,10 +6200,8 @@ async def request_access_submit(req: AccessRequest, request: Request):
     _record_access_request(ip)
     users = await loop.run_in_executor(None, _cf_access_user_count)
     full = users is not None and users >= _ACCESS_SEAT_CAP
-    if full:
-        accepted = {"success": True, "message": (
-            f"Sorry, {site} is full for now. We're keeping it to a small group while we get started. "
-            "You're on the waiting list, and we'll email you when a spot opens.")}
+    auto = False
+    auto_used = None
     try:
         conn = db.connect(_test_department_db_path())
         c = conn.cursor()
@@ -6213,6 +6220,17 @@ async def request_access_submit(req: AccessRequest, request: Request):
         if any(_row_site(r["metadata"]) == site for r in prior):
             conn.close()
             return accepted
+        if site == "hooconnex.com" and not full and _AUTO_APPROVE_LIMIT > 0 and _CF_ACCESS_POLICY_ID_HOOCONNEX:
+            auto_used = c.execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'access_request' "
+                                  "AND reviewed_by = ?", (_AUTO_APPROVER,)).fetchone()["n"]
+            if auto_used >= _AUTO_APPROVE_LIMIT:
+                full = True
+            else:
+                auto = True
+        if full:
+            accepted = {"success": True, "message": (
+                f"Sorry, {site} is full for now. We're keeping it to a small group while we get started. "
+                "You're on the waiting list, and we'll email you when a spot opens.")}
         c.execute("""
             INSERT INTO service_items (item_type, status, priority, subject, body, submitter_email, metadata)
             VALUES ('access_request', 'new', 'normal', ?, ?, ?, ?)
@@ -6224,8 +6242,38 @@ async def request_access_submit(req: AccessRequest, request: Request):
     except Exception:
         logger.exception("access request insert failed")
         return JSONResponse(status_code=500, content={"success": False, "error": "Something went wrong. Please try again later."})
+    auto_note = ""
+    if auto:
+        ok, msg = await loop.run_in_executor(None, _cf_access_allow_email, email, _CF_ACCESS_POLICY_ID_HOOCONNEX)
+        if ok:
+            try:
+                conn = db.connect(_test_department_db_path())
+                conn.cursor().execute(
+                    "UPDATE service_items SET status = 'approved', reviewed_by = ?, reviewed_at = ?, resolution_note = ? "
+                    "WHERE item_type = 'access_request' AND submitter_email = ? AND status = 'new' "
+                    "AND subject LIKE 'Access request: %'",
+                    (_AUTO_APPROVER, datetime.now(timezone.utc).isoformat(), f"auto-approved -- {msg}", email))
+                conn.commit()
+                conn.close()
+            except Exception:
+                logger.exception("auto-approve: marking request approved failed (Cloudflare already allows it)")
+            _access_user_count_cache.update(at=0.0, count=None)
+            sent = await loop.run_in_executor(None, _send_access_approved_email, email, site)
+            accepted = {"success": True, "message": (
+                f"You're in! We've emailed you a link. Sign in at {site} with this email address.")}
+            auto_note = (f"\n\nAUTO-APPROVED ({auto_used + 1} of {_AUTO_APPROVE_LIMIT}); "
+                         + ("approval email sent." if sent.get("success") else f"approval email NOT sent: {sent.get('error')}"))
+        else:
+            logger.warning("auto-approve failed, left for manual review: %s", msg)
+            auto_note = f"\n\nAuto-approve FAILED ({msg}); review it by hand."
+    if full and auto_used is not None:
+        full_note = f"\n\nAll {_AUTO_APPROVE_LIMIT} auto-approvals used -- told them we're full."
+    elif full:
+        full_note = f"\n\n{users} of {_ACCESS_SEAT_CAP} spots used -- told them we're full."
+    else:
+        full_note = ""
     summary = (f"New {site} {'WAITING-LIST' if full else 'access'} request: {email}" + (f" ({handle})" if handle else "")
-               + (f"\n\n{users} of {_ACCESS_SEAT_CAP} spots used -- told them we're full." if full else ""))
+               + full_note + auto_note)
     if note:
         summary += f"\n\n{note[:500]}"
     summary += "\n\nReview: https://sixdegrees.net/admin"
