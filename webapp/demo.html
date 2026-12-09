@@ -20,7 +20,7 @@
   .sugg li { padding:.45rem .7rem; cursor:pointer; }
   .sugg li:hover, .sugg li.active { background:var(--chip); }
   button.go { width:100%; padding:.7rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
-  button.go:disabled { opacity:.6; cursor:default; }
+  button.go.busy { opacity:.75; cursor:progress; }
   .examples { margin:1rem 0 0; font-size:.9rem; color:var(--muted); }
   .examples button { margin:.25rem .3rem 0 0; padding:.25rem .6rem; border:1px solid var(--border); border-radius:999px; background:var(--chip); color:var(--text); font:inherit; font-size:.85rem; cursor:pointer; }
   #status { margin:1rem 0 0; min-height:1.5em; color:var(--muted); }
@@ -34,11 +34,20 @@
   ol.chain li.rel { padding:.3rem 0 .3rem 1.2rem; color:var(--muted); font-size:.88rem; border-left:2px solid var(--border); margin-left:1rem; }
   .cta { margin:2rem 0 0; }
   .cta a { color:var(--accent); font-weight:600; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1rem; }
+  a.btn { display:inline-block; padding:.55rem 1rem; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
+  a.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); padding:.4rem .8rem; font-size:.9rem; }
+  .adnote { margin:0 0 1.25rem; padding:.8rem 1rem; border-left:3px solid var(--accent); background:var(--panel); border-radius:6px; }
+  .after { margin:1rem 0 0; text-align:center; }
+  .after p { margin:0 0 .7rem; }
   footer { margin-top:2rem; color:var(--muted); font-size:.85rem; }
 </style></head>
 <body><main>
+  <div class="topbar"><span></span><a class="btn ghost" href="/request-access?from=demo-top">Request access</a></div>
   <h1>How are they connected?</h1>
   <p class="lead">Pick two public figures. sixdegrees traces the shortest chain of real-world ties between them: boards, donations, court and government filings, film credits and news.</p>
+
+  <p class="adnote" id="adnote" hidden>This demo uses well-known names. With your own account, the path starts from <b>you</b> and leads to the funder, employer or board member you want to reach.</p>
 
   <div class="panel">
     <div class="field">
@@ -51,12 +60,12 @@
       <input id="tgt" autocomplete="off" placeholder="Start typing a name…" aria-autocomplete="list">
       <ul class="sugg" id="tgt-sugg" hidden></ul>
     </div>
-    <button class="go" id="go" disabled>Find the connection</button>
+    <button class="go" id="go">Find the connection</button>
     <div class="examples">Try:
-      <button data-a="Meryl Streep" data-b="Chuck Schumer">Meryl Streep → Chuck Schumer</button>
-      <button data-a="Taylor Swift" data-b="Mitt Romney">Taylor Swift → Mitt Romney</button>
-      <button data-a="Warren Buffett" data-b="Bernie Sanders">Warren Buffett → Bernie Sanders</button>
-      <button data-a="MrBeast" data-b="Nancy Pelosi">MrBeast → Nancy Pelosi</button>
+      <button data-a="Serena Williams" data-b="Jeff Bezos">Serena Williams → Jeff Bezos</button>
+      <button data-a="Oprah Winfrey" data-b="Bill Gates">Oprah Winfrey → Bill Gates</button>
+      <button data-a="Meryl Streep" data-b="Melinda French Gates">Meryl Streep → Melinda French Gates</button>
+      <button data-a="LeBron James" data-b="Bill Gates">LeBron James → Bill Gates</button>
     </div>
   </div>
 
@@ -85,6 +94,11 @@ const REL = {
 const chosen = { src: null, tgt: null };
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || params.get("utm_source") || document.referrer.split("/")[2] || "").slice(0, 40);
+const refTag = ref.replace(/[^a-z0-9_-]/gi, "").slice(0, 14);
+const via = (where) => "/request-access?from=demo-" + where + (refTag ? "-" + refTag : "");
+document.querySelector(".topbar a.btn").href = via("top");
+document.querySelector(".cta a").href = via("bottom");
+if (/^(fb|ig|facebook|instagram)/i.test(ref) || /facebook|instagram/i.test(document.referrer)) document.getElementById("adnote").hidden = false;
 
 function setupField(id) {
   const input = document.getElementById(id), list = document.getElementById(id + "-sugg");
@@ -125,13 +139,21 @@ function setupField(id) {
   return pick;
 }
 const pickSrc = setupField("src"), pickTgt = setupField("tgt");
-function update() { document.getElementById("go").disabled = !(chosen.src && chosen.tgt); }
+function update() {}
 function showStatus(t, err) { const s = document.getElementById("status"); s.textContent = t; s.className = err ? "err" : ""; }
 
 async function run() {
-  const out = document.getElementById("results"); out.innerHTML = "";
+  const out = document.getElementById("results"), go = document.getElementById("go");
+  if (go.classList.contains("busy")) return;
+  if (!(chosen.src && chosen.tgt)) {
+    const missing = !chosen.src ? "src" : "tgt";
+    showStatus("Pick two names from the suggestions first.", true);
+    document.getElementById(missing).focus(); return;
+  }
+  out.innerHTML = "";
   showStatus("Searching 3.4 million people and organizations…");
-  document.getElementById("go").disabled = true;
+  go.classList.add("busy"); go.textContent = "Searching…";
+  document.getElementById("status").scrollIntoView({ behavior: "smooth", block: "center" });
   try {
     const r = await fetch(`/api/demo/path?src_name=${encodeURIComponent(chosen.src)}&tgt_name=${encodeURIComponent(chosen.tgt)}&ref=${encodeURIComponent(ref)}`);
     const d = await r.json().catch(() => ({}));
@@ -156,9 +178,15 @@ async function run() {
         }
       });
       box.appendChild(ol); out.appendChild(box);
+      if (i === 0) {
+        const after = document.createElement("div"); after.className = "after panel";
+        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via("result") + '">Request access</a>';
+        out.appendChild(after);
+      }
     });
+    out.firstElementChild.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { showStatus("Network error. Please try again.", true); }
-  finally { update(); }
+  finally { go.classList.remove("busy"); go.textContent = "Find the connection"; }
 }
 document.getElementById("go").addEventListener("click", run);
 document.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => {

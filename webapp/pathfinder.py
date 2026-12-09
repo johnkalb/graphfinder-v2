@@ -4275,8 +4275,8 @@ async def demo_page(request: Request):
             for old, new in (("<title>sixdegrees.net demo</title>", "<title>hooconnex demo</title>"),
                              ("sixdegrees traces", "hooconnex traces"),
                              ("full sixdegrees graph", "full hooconnex graph"),
-                             ("<body><main>", '<body><main><p style="margin:0 0 1rem"><a href="/welcome" '
-                                              'style="color:var(--accent);text-decoration:none">&larr; hooconnex</a></p>')):
+                             ('<div class="topbar"><span></span>', '<div class="topbar"><a href="/welcome" '
+                                              'style="color:var(--accent);text-decoration:none">&larr; hooconnex</a>')):
                 page = page.replace(old, new)
         page = _with_web_analytics(page, request)
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
