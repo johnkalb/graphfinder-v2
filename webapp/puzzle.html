@@ -41,7 +41,7 @@
   <p class="lead" id="lead">Two famous names, one chain of real-world ties. Fill in each link.</p>
   <div id="status" role="status" aria-live="polite">Loading today's puzzle…</div>
   <ol class="chain" id="chain"></ol>
-  <div id="ask"></div>
+  <li id="ask" style="list-style:none"></li>
   <div id="done"></div>
   <footer>Links come from public records: boards, donations, filings, film credits and news. Only verified public
     figures are named; anyone else on the chain is shown as “a private individual”. A link means the two appear
@@ -109,15 +109,18 @@ async function guess(choice) {
 
 function next() {
   const ask = document.getElementById("ask"); ask.innerHTML = "";
-  if (hop >= P.hops.length) return finish(true);
+  if (hop >= P.hops.length) { ask.remove(); return finish(true); }
   const h = P.hops[hop];
   if (h.kind === "private") return guess("");          // not guessable: fill it in
   const who = hop === 0 ? P.a : slotEls[hop - 1].firstChild.textContent;
-  ask.appendChild(el("p", "ask", `Step ${hop + 1} of ${P.hops.length + 1}: who or what links ${who === "A private individual" ? "them" : who} onward toward ${P.b}?`));
+  ask.appendChild(el("p", "ask", who === "A private individual"
+    ? "Who or what comes next?" : `Who or what comes after ${who}?`));
   const box = el("div", "options");
   h.options.forEach((o) => { const b = el("button", "", o); b.addEventListener("click", () => guess(o)); box.appendChild(b); });
   ask.appendChild(box);
-  slotEls[hop].scrollIntoView({ behavior: "smooth", block: "center" });
+  // the choices sit right under the step being guessed, not below the whole chain
+  slotEls[hop].after(ask);
+  slotEls[hop].scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function squares(m) { return m.map((x) => x ? "🟩" : "🟥").join(""); }

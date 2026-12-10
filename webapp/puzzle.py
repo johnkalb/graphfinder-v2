@@ -25,8 +25,10 @@ DAY_OFFSET = datetime.timedelta(hours=-5)
 
 # Mixed fields, no politicians (Meta ad review, and nobody's side). Pairs not
 # in the verified list or without a good chain are skipped (see choose()).
+# Taylor Swift -> Warren Buffett dropped 2026-12-10: its chain opens with a
+# "friends" link to an insurance CEO, most likely a merged namesake.
 PAIRS = [
-    ("Taylor Swift", "Warren Buffett"), ("Serena Williams", "Bill Gates"), ("Oprah Winfrey", "Elon Musk"),
+    ("Serena Williams", "Bill Gates"), ("Oprah Winfrey", "Elon Musk"),
     ("Tom Hanks", "Jeff Bezos"), ("LeBron James", "Warren Buffett"), ("Dolly Parton", "Bill Gates"),
     ("Meryl Streep", "Mark Zuckerberg"), ("Beyoncé", "Warren Buffett"), ("Steven Spielberg", "Tim Cook"),
     ("George Clooney", "Jamie Dimon"), ("Lady Gaga", "Melinda French Gates"), ("Michael Jordan", "Oprah Winfrey"),
@@ -78,8 +80,9 @@ def number(day):
     return (day - EPOCH).days + 1
 
 
-def pair_order(day, pairs=PAIRS):
+def pair_order(day, pairs=None):
     """Pairs to try for this day, today's first; the rest are fallbacks."""
+    pairs = PAIRS if pairs is None else pairs
     n = len(pairs)
     start = (day - EPOCH).days % n
     return [pairs[(start + i) % n] for i in range(n)]
