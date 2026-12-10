@@ -1825,6 +1825,56 @@ def _k_shortest_pruned(s, t, k, weights):
 MAX_EXCLUDE = 10
 
 
+def _igraph_finite_edges(idx_path, weights):
+    """Edge ids along a vertex path, or None if any edge is masked (inf)."""
+    edge_ids = []
+    for j in range(len(idx_path) - 1):
+        eid = _igraph_graph.get_eid(idx_path[j], idx_path[j + 1])
+        if math.isinf(weights[eid]):
+            return None
+        edge_ids.append(eid)
+    return edge_ids
+
+
+def _igraph_path_obj(idx_path, edge_ids, deceased):
+    """The JSON path object for a vertex path: steps with relation and link
+    probability, plus the path's probability, band and labels."""
+    step_objects = []
+    for i in idx_path:
+        name = _igraph_nodes[i]
+        dd = deceased.get(name.lower()) if deceased else None
+        lbl = _get_label(name)
+        step_objects.append({"node": name, "label": lbl, "relation": None, "prob": None,
+                             "cats": None, "deceased": dd, "sci": _get_node_sci(lbl), "org": _label_is_org(lbl)})
+    edge_probs = []
+    for j, eid in enumerate(edge_ids):
+        p = float(_igraph_prob[eid])
+        mask = int(_igraph_cats_mask[eid])
+        cats = [_igraph_cats_vocab[b] for b in range(len(_igraph_cats_vocab)) if mask & (1 << b)]
+        edge_probs.append(p)
+        rel = max(cats, key=lambda c: _CATEGORY_PROB.get(c, 0.0)) if cats else None
+        step_objects[j]["relation"] = rel
+        step_objects[j]["prob"] = round(p, 4)
+        step_objects[j]["cats"] = cats
+    path_prob, link_comp, fwd_comp = _path_probability(edge_probs)
+    guided_prob, _gl, guided_fwd = _path_probability_guided(edge_probs)
+    n_relays = max(0, len(edge_probs) - 1)
+    return {
+        "length": len(idx_path) - 1,
+        "probability": round(path_prob, 6),
+        "link_prob": round(link_comp, 6),
+        "forward_prob": round(fwd_comp, 6),
+        "guided_probability": round(guided_prob, 6),
+        "guided_band": _viability_band(guided_prob),
+        "guided_prob_label": _one_in(guided_prob),
+        "n_relays": n_relays,
+        "forward_rate": _FORWARD_PROB,
+        "prob_label": _one_in(path_prob),
+        "band": _viability_band(path_prob),
+        "path": step_objects,
+    }
+
+
 def _find_path_igraph(src_name, tgt_name, k=3, include_deceased=False, src_via=None, tgt_via=None,
                       exclude=None):
     """igraph-backed replacement for _find_path(). Opt-in via
@@ -1940,55 +1990,12 @@ def _find_path_igraph(src_name, tgt_name, k=3, include_deceased=False, src_via=N
         logger.exception("igraph pathfind failed for %r -> %r", src_name, tgt_name)
         return {"error": "pathfind_failed", "detail": "path search failed (see server logs)"}
 
-    def build(idx_path, edge_ids):
-        step_objects = []
-        for i in idx_path:
-            name = _igraph_nodes[i]
-            dd = deceased.get(name.lower()) if deceased else None
-            lbl = _get_label(name)
-            step_objects.append({"node": name, "label": lbl, "relation": None, "prob": None,
-                                  "cats": None, "deceased": dd, "sci": _get_node_sci(lbl), "org": _label_is_org(lbl)})
-        edge_probs = []
-        for j, eid in enumerate(edge_ids):
-            p = float(_igraph_prob[eid])
-            mask = int(_igraph_cats_mask[eid])
-            cats = [_igraph_cats_vocab[b] for b in range(len(_igraph_cats_vocab)) if mask & (1 << b)]
-            edge_probs.append(p)
-            rel = max(cats, key=lambda c: _CATEGORY_PROB.get(c, 0.0)) if cats else None
-            step_objects[j]["relation"] = rel
-            step_objects[j]["prob"] = round(p, 4)
-            step_objects[j]["cats"] = cats
-        path_prob, link_comp, fwd_comp = _path_probability(edge_probs)
-        guided_prob, _gl, guided_fwd = _path_probability_guided(edge_probs)
-        n_relays = max(0, len(edge_probs) - 1)
-        return {
-            "length": len(idx_path) - 1,
-            "probability": round(path_prob, 6),
-            "link_prob": round(link_comp, 6),
-            "forward_prob": round(fwd_comp, 6),
-            "guided_probability": round(guided_prob, 6),
-            "guided_band": _viability_band(guided_prob),
-            "guided_prob_label": _one_in(guided_prob),
-            "n_relays": n_relays,
-            "forward_rate": _FORWARD_PROB,
-            "prob_label": _one_in(path_prob),
-            "band": _viability_band(path_prob),
-            "path": step_objects,
-        }
-
     paths = []
     for idx_path in vpaths:
-        edge_ids = []
-        finite = True
-        for j in range(len(idx_path) - 1):
-            eid = _igraph_graph.get_eid(idx_path[j], idx_path[j + 1])
-            if math.isinf(weights[eid]):
-                finite = False
-                break
-            edge_ids.append(eid)
-        if not finite:
+        edge_ids = _igraph_finite_edges(idx_path, weights)
+        if edge_ids is None:
             continue
-        paths.append(build(idx_path, edge_ids))
+        paths.append(_igraph_path_obj(idx_path, edge_ids, deceased))
         if len(paths) >= k:
             break
 
@@ -4700,12 +4707,24 @@ def _reach_via_contacts(owner_name, contacts, target_name, k=3, affiliations=Non
     if tgt_idx in (_igraph_deceased_idx or set()):
         weights = _igraph_weight
     idxs = list(by_idx)
-    dist = _igraph_graph.distances(source=tgt_idx, target=idxs, weights=weights)[0]
+    # One Dijkstra from X gives the best route to every entry point at once
+    # (2026-12-10: was a distances() call plus a fresh path search per route,
+    # 5-19 s for "You are N steps from ..." with five famous targets).
+    epaths = _igraph_graph.get_shortest_paths(tgt_idx, to=idxs, weights=weights, output="epath")
+    routes = {}
+    for i, ep in zip(idxs, epaths):
+        if not ep and i != tgt_idx:
+            continue                       # unreachable
+        d = sum(float(weights[e]) for e in ep)
+        if math.isinf(d):
+            continue
+        routes[i] = (d, ep)
     # rank by the whole route, the user's own first step included
-    ranked = sorted((d - math.log(by_idx[i]["prob"]), i) for d, i in zip(dist, idxs) if d != float("inf"))
+    ranked = sorted((d - math.log(by_idx[i]["prob"]), i) for i, (d, _ep) in routes.items())
+    deceased = _load_deceased()
     paths = []
     seen_aff = set()
-    for d, i in ranked:
+    for _score, i in ranked:
         if len(paths) >= k:
             break
         ent = by_idx[i]
@@ -4719,9 +4738,12 @@ def _reach_via_contacts(owner_name, contacts, target_name, k=3, affiliations=Non
             sub = {"paths": [{"path": [{"node": node, "label": _get_label(node), "relation": None, "prob": None,
                                         "cats": None, "deceased": None, "sci": _get_node_sci(node)}]}]}
         else:
-            sub = _find_path_igraph(node, tgt, k=1)
-        if not sub.get("paths"):
-            continue
+            ep = routes[i][1]
+            vpath = [tgt_idx]                  # walk X -> entry, then turn it round
+            for e in ep:
+                s, t = _igraph_graph.es[e].tuple
+                vpath.append(t if s == vpath[-1] else s)
+            sub = {"paths": [_igraph_path_obj(vpath[::-1], ep[::-1], deceased)]}
         first = {"node": owner_name, "label": owner_name, "relation": "MY_LINK", "prob": ent["prob"],
                  "cats": ["MY_LINK"], "deceased": None, "sci": None, "you": True, "private": True}
         if aff is not None:
@@ -4867,6 +4889,7 @@ async def my_affiliation_add(req: AffiliationRequest, request: Request):
     if e:
         return JSONResponse(status_code=400, content={"success": False, "error": e})
     _contrib_cache.pop(email, None)
+    _contrib_prewarm(email)
     return {"success": True, "affiliation": _aff_out(row)}
 
 
@@ -4877,11 +4900,26 @@ async def my_affiliation_delete(aff_id: int, request: Request):
         return err
     ok = _contrib.delete_affiliation(_ml_db(), email, aff_id)
     _contrib_cache.pop(email, None)
+    _contrib_prewarm(email)
     return {"success": ok}
 
 
+def _contrib_prewarm(email):
+    """Start the 'N steps from' summary now (5-10 s of graph searches), so it
+    is usually cached by the time the page asks for it."""
+    def run():
+        try:
+            _contrib_summary(email)
+        except Exception:
+            logger.exception("contrib prewarm failed")
+    threading.Thread(target=run, daemon=True).start()
+
+
 _contrib_cache = {}          # email -> (key, time, summary)
-_CONTRIB_CACHE_SECS = 3600
+# The key holds the user's links and places, and the graph only changes with a
+# deploy (new process, empty cache), so a day is safe.
+_CONTRIB_CACHE_SECS = 24 * 3600
+_contrib_locks = {}
 _famous_nodes = None
 
 
@@ -4897,13 +4935,34 @@ def _famous():
     return _famous_nodes
 
 
-def _degrees_for(owner, contacts, affs, n=5):
-    """'You are N steps from ...': the best route to each famous person, weak
-    ones included -- the distance is the point; band says if it's usable."""
+def _degrees_raw(owner, contacts, affs, targets):
+    """Path-worker half of _degrees_compute: one route per target (picklable in
+    and out, so it runs in the process pool, off the web process's GIL)."""
+    return [_reach_via_contacts(owner, contacts, t, 1, affs) for t in targets]
+
+
+def _degrees_compute(owner, contacts, affs, n=5):
+    """[(famous node, raw route result)] -- the slow part, cached by the caller."""
     _load_igraph()
+    targets = _famous()[:n]
+    raw = None
+    if _path_process_pool is not None:
+        try:
+            raw = _path_process_pool.submit(_degrees_raw, owner, contacts, affs, targets).result(timeout=90)
+        except Exception:
+            logger.exception("degrees: path pool failed -- computing inline")
+    if raw is None:
+        raw = _degrees_raw(owner, contacts, affs, targets)
+    return list(zip(targets, raw))
+
+
+def _degrees_view(computed):
+    """'You are N steps from ...': the best route to each famous person, weak
+    ones included -- the distance is the point; band says if it's usable.
+    Removed links are dropped here, on every read, not once before caching."""
     out = []
-    for fam in _famous()[:n]:
-        r = _drop_removed_link_paths(_reach_via_contacts(owner, contacts, fam, 1, affs))
+    for fam, r in computed:
+        r = _drop_removed_link_paths(dict(r))
         if r.get("paths"):
             p = r["paths"][0]
             out.append({"target": fam, "label": _get_label(fam), "steps": p["length"], "band": p["band"],
@@ -4951,14 +5010,16 @@ def _contrib_summary(email):
     contacts = _ml.list_links(_ml_db(), email)
     affs = _contrib.list_affiliations(_ml_db(), email)
     key = (tuple(sorted((c["id"], c.get("visibility") or "") for c in contacts)), tuple(a["id"] for a in affs))
-    hit = _contrib_cache.get(email)
-    if hit and hit[0] == key and time.time() - hit[1] < _CONTRIB_CACHE_SECS:
-        return hit[2]
-    owner = _display_name_for_email(email) or email
-    res = {"degrees": _degrees_for(owner, contacts, affs), "world": _world_for(affs),
-           "n_links": sum(1 for c in contacts if c.get("contact_type") != _ml.UNMATCHED), "n_places": len(affs)}
-    _contrib_cache[email] = (key, time.time(), res)
-    return res
+    with _contrib_locks.setdefault(email, threading.Lock()):   # prewarm and page: compute once
+        hit = _contrib_cache.get(email)
+        if hit and hit[0] == key and time.time() - hit[1] < _CONTRIB_CACHE_SECS:
+            computed, world = hit[2]
+        else:
+            owner = _display_name_for_email(email) or email
+            computed, world = _degrees_compute(owner, contacts, affs), _world_for(affs)
+            _contrib_cache[email] = (key, time.time(), (computed, world))
+    return {"degrees": _degrees_view(computed), "world": world,
+            "n_links": sum(1 for c in contacts if c.get("contact_type") != _ml.UNMATCHED), "n_places": len(affs)}
 
 
 @app.get("/api/my/start")
@@ -8996,7 +9057,12 @@ function placeSuggest() {
     const r = await fetch('/api/search?q=' + encodeURIComponent(q)).catch(() => null);
     if (!r || !r.ok || mine !== placeSeq) return;
     const items = await r.json().catch(() => []);
-    document.getElementById('place-org-list').innerHTML = (items || []).slice(0, 15)
+    // Biggest first among the matches: plain "General Motors" is a thin
+    // duplicate of "General Motors Company", but an exact name match ranks it
+    // first in the shared search (2026-12-10).
+    const top = (items || []).slice(0, 15).map((it, i) => [it, i])
+      .sort((a, b) => ((b[0].degree || 0) - (a[0].degree || 0)) || (a[1] - b[1])).map(x => x[0]);
+    document.getElementById('place-org-list').innerHTML = top
       .map(it => `<option value="${escHtml(it.canonical || it.name)}">`).join('');
   }, 250);
 }
