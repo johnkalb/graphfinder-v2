@@ -37,6 +37,8 @@
   .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1rem; }
   a.btn { display:inline-block; padding:.55rem 1rem; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   a.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); padding:.4rem .8rem; font-size:.9rem; }
+  .exlabel { margin:0 0 .3rem; font-size:.85rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .again { margin:.6rem 0 0; font-size:.9rem; }
   .adnote { margin:0 0 1.25rem; padding:.8rem 1rem; border-left:3px solid var(--accent); background:var(--panel); border-radius:6px; }
   .after { margin:1rem 0 0; text-align:center; }
   .after p { margin:0 0 .7rem; }
@@ -142,7 +144,8 @@ const pickSrc = setupField("src"), pickTgt = setupField("tgt");
 function update() {}
 function showStatus(t, err) { const s = document.getElementById("status"); s.textContent = t; s.className = err ? "err" : ""; }
 
-async function run() {
+async function run(auto) {
+  auto = auto === true;
   const out = document.getElementById("results"), go = document.getElementById("go");
   if (go.classList.contains("busy")) return;
   if (!(chosen.src && chosen.tgt)) {
@@ -151,20 +154,22 @@ async function run() {
     document.getElementById(missing).focus(); return;
   }
   out.innerHTML = "";
-  showStatus("Searching 3.4 million people and organizations…");
+  showStatus(auto ? "Loading an example…" : "Searching 3.4 million people and organizations…");
   go.classList.add("busy"); go.textContent = "Searching…";
-  document.getElementById("status").scrollIntoView({ behavior: "smooth", block: "center" });
+  if (!auto) document.getElementById("status").scrollIntoView({ behavior: "smooth", block: "center" });
   try {
-    const r = await fetch(`/api/demo/path?src_name=${encodeURIComponent(chosen.src)}&tgt_name=${encodeURIComponent(chosen.tgt)}&ref=${encodeURIComponent(ref)}`);
+    const r = await fetch(`/api/demo/path?src_name=${encodeURIComponent(chosen.src)}&tgt_name=${encodeURIComponent(chosen.tgt)}&ref=${encodeURIComponent(ref)}${auto ? "&auto=1" : ""}`);
     const d = await r.json().catch(() => ({}));
+    if (auto && !r.ok) return showStatus("");
     if (r.status === 429) return showStatus("You've reached the demo's hourly limit. Request access for unlimited searches.", true);
     if (r.status === 503) return showStatus("The graph is still loading after an update — try again in a minute.", true);
     if (!r.ok) return showStatus(d.detail || "Something went wrong. Please try again.", true);
-    if (!d.paths.length) return showStatus("No connection found within six steps.");
+    if (!d.paths.length) return showStatus(auto ? "" : "No connection found within six steps.");
     showStatus("");
     d.paths.forEach((p, i) => {
       const box = document.createElement("div"); box.className = "path panel";
       const h = document.createElement("h2");
+      if (auto && i === 0) { const ex = document.createElement("p"); ex.className = "exlabel"; ex.textContent = "Example: how " + chosen.src + " connects to " + chosen.tgt; box.appendChild(ex); }
       h.innerHTML = `${i === 0 ? "Strongest path" : "Alternative " + i}: ${p.length} step${p.length === 1 ? "" : "s"} <span>· ${p.band || ""} link</span>`;
       box.appendChild(h);
       const ol = document.createElement("ol"); ol.className = "chain";
@@ -180,17 +185,21 @@ async function run() {
       box.appendChild(ol); out.appendChild(box);
       if (i === 0) {
         const after = document.createElement("div"); after.className = "after panel";
-        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via("result") + '">Request access</a>';
+        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via(auto ? "example" : "result") + '">Request access</a>'
+          + (auto ? '<p class="again"><a href="#src">Try two other names</a></p>' : '');
         out.appendChild(after);
       }
     });
+    if (auto) { const a = out.querySelector(".again a"); if (a) a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("src").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("src").focus(); }); }
     out.firstElementChild.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { showStatus("Network error. Please try again.", true); }
   finally { go.classList.remove("busy"); go.textContent = "Find the connection"; }
 }
-document.getElementById("go").addEventListener("click", run);
+document.getElementById("go").addEventListener("click", () => run());
 document.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => {
   pickSrc(b.dataset.a); pickTgt(b.dataset.b); run();
 }));
+// Show a finished path on arrival (ad visitors left without searching). ?noauto=1 turns it off.
+if (!params.has("noauto")) { const b = document.querySelector(".examples button"); pickSrc(b.dataset.a); pickTgt(b.dataset.b); run(true); }
 </script>
 </body></html>

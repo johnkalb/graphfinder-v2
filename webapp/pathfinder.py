@@ -4347,7 +4347,8 @@ async def demo_path(request: Request, src_name: str = Query(default="", max_leng
     paths = _demo_redact_paths(res.get("paths") or [], verified)
     _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_path",
                          {"src": src, "tgt": tgt, "found": bool(paths),
-                          "ref": (request.query_params.get("ref") or "")[:40]})
+                          "ref": (request.query_params.get("ref") or "")[:40],
+                          "auto": request.query_params.get("auto") == "1"})
     if res.get("error"):
         return JSONResponse(status_code=502, content={"error": "path_failed"})
     return {"paths": paths}
