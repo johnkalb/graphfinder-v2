@@ -4538,6 +4538,10 @@ try:
 except ImportError:
     from webapp import contrib as _contrib
 try:
+    import measure as _measure
+except ImportError:
+    from webapp import measure as _measure
+try:
     import worlds as _worlds
 except ImportError:
     from webapp import worlds as _worlds
@@ -4932,7 +4936,11 @@ async def my_reach(request: Request, target: str = Query(..., max_length=300)):
     owner = _display_name_for_email(email) or email
     loop = asyncio.get_event_loop()
     res = await loop.run_in_executor(None, _reach_via_contacts, owner, contacts, target, 3, affs)
-    return _drop_removed_link_paths(res)
+    res = _drop_removed_link_paths(res)
+    if not res.get("error"):
+        n_links = sum(1 for c in contacts if c.get("contact_type") != _ml.UNMATCHED)
+        _measure_log("my_reach", _measure.reach_event(email, res, n_links))
+    return res
 
 
 # --- "Which worlds do your links reach?" (2026-11-30): see worlds.py and
@@ -5171,6 +5179,7 @@ def _contrib_summary(email):
     contacts = _ml.list_links(_ml_db(), email)
     affs = _contrib.list_affiliations(_ml_db(), email)
     key = (tuple(sorted((c["id"], c.get("visibility") or "") for c in contacts)), tuple(a["id"] for a in affs))
+    fresh = False
     with _contrib_locks.setdefault(email, threading.Lock()):   # prewarm and page: compute once
         hit = _contrib_cache.get(email)
         if hit and hit[0] == key and time.time() - hit[1] < _CONTRIB_CACHE_SECS:
@@ -5179,8 +5188,42 @@ def _contrib_summary(email):
             owner = _display_name_for_email(email) or email
             computed, world = _degrees_compute(owner, contacts, affs), _world_for(affs)
             _contrib_cache[email] = (key, time.time(), (computed, world))
-    return {"degrees": _degrees_view(computed), "world": world,
-            "n_links": sum(1 for c in contacts if c.get("contact_type") != _ml.UNMATCHED), "n_places": len(affs)}
+            fresh = True
+    res = {"degrees": _degrees_view(computed), "world": world,
+           "n_links": sum(1 for c in contacts if c.get("contact_type") != _ml.UNMATCHED), "n_places": len(affs)}
+    if fresh:     # once per change of links/places, not per page view
+        _measure_log("contrib_start", _measure.start_event(email, res, affs))
+    return res
+
+
+@app.get("/api/admin/measure")
+async def admin_measure(request: Request, days: int = Query(7, ge=1, le=90)):
+    """Do users get a payoff? Share with no / weak / strong paths, plus demo
+    and puzzle use, over the last `days` days (measure.py)."""
+    err = _require_admin(request)
+    if err:
+        return err
+
+    def load():
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = db.connect(str(DATA_DIR / "ops_metrics.db"))
+        try:
+            c = conn.cursor()
+            c.execute("SELECT event_type, metadata, timestamp FROM anonymous_events "
+                      "WHERE event_type IN ('contrib_start', 'my_reach', 'demo_path', 'puzzle_view', 'puzzle_done') "
+                      "AND timestamp >= ? ORDER BY id", (since,))
+            return [dict(r) for r in c.fetchall()]
+        finally:
+            conn.close()
+    rows = await asyncio.get_event_loop().run_in_executor(None, load)
+    return {"days": days, "events": len(rows), **_measure.summarize(rows)}
+
+
+def _measure_log(event_type, meta):
+    """Outcome event (measure.py: hashed user tag, no names) to
+    anonymous_events, plus one log line the run logs keep."""
+    _log_anonymous_event("", event_type, meta)
+    logger.warning("MEASURE %s %s", event_type, json.dumps(meta, sort_keys=True))
 
 
 @app.get("/api/my/start")
