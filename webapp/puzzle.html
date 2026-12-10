@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily connection puzzle · hooconnex</title>
+<meta name="description" content="Two famous names, one chain of real-world ties. Can you fill in the links? A new puzzle every day.">
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --err:#f85149; --ok:#3fb950; --chip:#21262d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --err:#cf222e; --ok:#1a7f37; --chip:#eaeef2; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:28px 16px 64px; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1rem; }
+  .topbar a { color:var(--accent); text-decoration:none; }
+  h1 { font-size:1.5rem; margin:0 0 .3rem; }
+  p.lead { color:var(--muted); margin:0 0 1.2rem; }
+  #status { color:var(--muted); min-height:1.5em; }
+  #status.err { color:var(--err); }
+  ol.chain { list-style:none; margin:0; padding:0; }
+  li.node { padding:.55rem .8rem; border:1px solid var(--border); border-radius:8px; background:var(--panel); font-weight:600; }
+  li.node.slot { color:var(--muted); font-weight:400; border-style:dashed; }
+  li.node.private { color:var(--muted); font-style:italic; font-weight:400; }
+  li.node.right { border-color:var(--ok); }
+  li.node.wrong { border-color:var(--err); }
+  li.node .was { display:block; font-size:.85rem; font-weight:400; color:var(--err); text-decoration:line-through; }
+  li.rel { padding:.3rem 0 .3rem 1.2rem; color:var(--muted); font-size:.88rem; border-left:2px solid var(--border); margin-left:1rem; min-height:1.2em; }
+  .options { margin:.6rem 0 .2rem; display:grid; gap:.45rem; }
+  .options button { text-align:left; padding:.6rem .8rem; border:1px solid var(--border); border-radius:8px; background:var(--chip); color:var(--text); font:inherit; cursor:pointer; }
+  .options button:hover { border-color:var(--accent); }
+  .ask { margin:.8rem 0 0; font-size:.95rem; }
+  .done { margin:1.4rem 0 0; padding:20px; border:1px solid var(--border); border-radius:10px; background:var(--panel); text-align:center; }
+  .done .score { font-size:1.3rem; font-weight:700; margin:0 0 .3rem; }
+  .done .squares { font-size:1.6rem; letter-spacing:.15rem; margin:0 0 .8rem; }
+  .btn { display:inline-block; margin:.3rem; padding:.55rem 1rem; border-radius:6px; border:0; background:var(--accent); color:#fff; font:inherit; font-weight:600; text-decoration:none; cursor:pointer; }
+  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  .pitch { margin:1rem 0 0; color:var(--muted); font-size:.95rem; }
+  footer { margin:2rem 0 0; color:var(--muted); font-size:.82rem; }
+</style></head>
+<body><main>
+  <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/demo?from=puzzle">Try any two names</a></div>
+  <h1 id="title">Daily connection puzzle</h1>
+  <p class="lead" id="lead">Two famous names, one chain of real-world ties. Fill in each link.</p>
+  <div id="status" role="status" aria-live="polite">Loading today's puzzle…</div>
+  <ol class="chain" id="chain"></ol>
+  <div id="ask"></div>
+  <div id="done"></div>
+  <footer>Links come from public records: boards, donations, filings, film credits and news. Only verified public
+    figures are named; anyone else on the chain is shown as “a private individual”. A link means the two appear
+    together in a record, not that they know each other well.</footer>
+</main>
+<script>
+const REL = {
+  FAMILY: "family", FRIEND: "friends or partners", COMMUNICATED: "communicated", CO_EXECUTIVE: "executive role",
+  CO_DIRECTOR: "board", CO_OFFICER: "officers together", EMPLOYMENT: "employment", TRAVEL_MET: "met or travelled together",
+  ADVISORY: "advisory role", MEMBERSHIP: "membership", EDUCATION: "school", DONATION: "donation",
+  FINANCIAL: "financial tie", LOBBYING: "lobbying", STAFF_AIDE: "staff", PUBLIC_OFFICE: "public office",
+  FELLOW_OFFICEHOLDER: "served together", SEC_INSIDER: "company insider", NEWS_COMENTION: "named together in news",
+  CO_OCCURS_DOC: "named together in documents", WEAK_SOCIAL: "social tie", SAME_ORG_OVERLAP: "same organization",
+  SAME_SCHOOL_OVERLAP: "same school", CO_INVENTOR: "co-inventors", PATENT_ASSIGNED_TO: "patent",
+  CREATIVE_COLLAB: "worked on the same production", AWARD: "award", SELF_ATTESTED: "self-reported", LINKEDIN: "professional", OTHER: "linked in records"
+};
+const rel = (r) => r ? (REL[r] || r.toLowerCase().replace(/_/g, " ")) : "";
+const params = new URLSearchParams(location.search);
+const ref = (params.get("ref") || params.get("utm_source") || document.referrer.split("/")[2] || "").slice(0, 40);
+const refTag = ref.replace(/[^a-z0-9_-]/gi, "").slice(0, 14);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let P = null, hop = 0, marks = [], relEls = [], slotEls = [];
+
+function status(t, err) { const s = document.getElementById("status"); s.textContent = t; s.className = err ? "err" : ""; }
+const saved = (day) => { try { return JSON.parse(localStorage.getItem("hoo-puzzle-" + day) || "null"); } catch (e) { return null; } };
+const save = (day, v) => { try { localStorage.setItem("hoo-puzzle-" + day, JSON.stringify(v)); } catch (e) {} };
+
+function draw() {
+  const ol = document.getElementById("chain"); ol.innerHTML = "";
+  ol.appendChild(el("li", "node", P.a));
+  relEls = []; slotEls = [];
+  P.hops.forEach((h) => {
+    const r = el("li", "rel", ""); ol.appendChild(r); relEls.push(r);
+    const s = el("li", "node slot", "?"); ol.appendChild(s); slotEls.push(s);
+  });
+  const r = el("li", "rel", ""); ol.appendChild(r); relEls.push(r);
+  ol.appendChild(el("li", "node", P.b));
+}
+
+function fill(i, res, picked) {
+  const s = slotEls[i];
+  s.className = "node " + (P.hops[i].kind === "private" ? "private" : (res.correct ? "right" : "wrong"));
+  s.textContent = res.answer;
+  if (P.hops[i].kind === "guess" && !res.correct && picked) s.appendChild(el("span", "was", picked));
+  relEls[i].textContent = rel(res.relation_in);
+  relEls[i + 1].textContent = rel(res.relation_out);
+}
+
+async function guess(choice) {
+  const ask = document.getElementById("ask");
+  ask.querySelectorAll("button").forEach((b) => b.disabled = true);
+  let res;
+  try {
+    const r = await fetch(`/api/demo/puzzle/guess?day=${P.day}&hop=${hop}&choice=${encodeURIComponent(choice)}`);
+    if (r.status === 410) return status("A new puzzle has started. Reload the page to play it.", true);
+    if (!r.ok) throw new Error();
+    res = await r.json();
+  } catch (e) { ask.querySelectorAll("button").forEach((b) => b.disabled = false); return status("Network error. Please try again.", true); }
+  status("");
+  fill(hop, res, choice);
+  if (P.hops[hop].kind === "guess") marks.push(res.correct ? 1 : 0);
+  hop++;
+  next();
+}
+
+function next() {
+  const ask = document.getElementById("ask"); ask.innerHTML = "";
+  if (hop >= P.hops.length) return finish(true);
+  const h = P.hops[hop];
+  if (h.kind === "private") return guess("");          // not guessable: fill it in
+  const who = hop === 0 ? P.a : slotEls[hop - 1].firstChild.textContent;
+  ask.appendChild(el("p", "ask", `Step ${hop + 1} of ${P.hops.length + 1}: who or what links ${who === "A private individual" ? "them" : who} onward toward ${P.b}?`));
+  const box = el("div", "options");
+  h.options.forEach((o) => { const b = el("button", "", o); b.addEventListener("click", () => guess(o)); box.appendChild(b); });
+  ask.appendChild(box);
+  slotEls[hop].scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function squares(m) { return m.map((x) => x ? "🟩" : "🟥").join(""); }
+
+function finish(fresh) {
+  const score = marks.reduce((a, b) => a + b, 0), of = marks.length;
+  if (fresh) {
+    save(P.day, { marks, chain: slotEls.map((s) => s.className + "|" + s.innerHTML), rels: relEls.map((r) => r.textContent) });
+    fetch(`/api/demo/puzzle/done?day=${P.day}&score=${score}&of=${of}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+  }
+  const d = document.getElementById("done"); d.innerHTML = "";
+  const box = el("div", "done");
+  box.appendChild(el("p", "score", `${score} of ${of} right`));
+  box.appendChild(el("p", "squares", squares(marks)));
+  const text = `hooconnex puzzle #${P.number}: ${P.a} → ${P.b} in ${P.steps} steps\n${squares(marks)} ${score}/${of}`;
+  const share = el("button", "btn", "Share result");
+  share.addEventListener("click", async () => {
+    const url = location.origin + "/demo/puzzle?ref=share";
+    try {
+      if (navigator.share) await navigator.share({ text, url });
+      else { await navigator.clipboard.writeText(text + "\n" + url); share.textContent = "Copied"; }
+    } catch (e) {}
+  });
+  box.appendChild(share);
+  const demo = el("a", "btn ghost", "Connect any two names"); demo.href = "/demo?from=puzzle"; box.appendChild(demo);
+  const pitch = el("p", "pitch");
+  pitch.append("With your own account, the chain starts from ", el("b", "", "you"),
+               " and ends at the funder, employer or board member you want to reach. ");
+  const a = el("a", "", "Request access"); a.href = "/request-access?from=puzzle" + (refTag ? "-" + refTag : "");
+  pitch.append(a, ". A new puzzle comes out every day.");
+  box.appendChild(pitch);
+  d.appendChild(box);
+  box.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function load() {
+  let r;
+  try { r = await fetch("/api/demo/puzzle?ref=" + encodeURIComponent(ref)); } catch (e) { return status("Network error. Please reload.", true); }
+  if (r.status === 429) return status("Too many requests — please wait a little.", true);
+  if (!r.ok) return status("Today's puzzle isn't ready yet — please try again in a minute.", true);
+  P = await r.json();
+  document.getElementById("title").textContent = `Puzzle #${P.number}: ${P.a} to ${P.b}`;
+  document.getElementById("lead").textContent =
+    `${P.a} and ${P.b} are ${P.steps} steps apart through real-world ties. Pick each link in the chain.`;
+  status("");
+  draw();
+  const prev = saved(P.day);
+  if (prev && prev.chain && prev.chain.length === slotEls.length) {
+    prev.chain.forEach((c, i) => { const k = c.indexOf("|"); slotEls[i].className = c.slice(0, k); slotEls[i].innerHTML = c.slice(k + 1); });
+    (prev.rels || []).forEach((t, i) => { if (relEls[i]) relEls[i].textContent = t; });
+    marks = prev.marks; hop = P.hops.length;
+    return finish(false);
+  }
+  next();
+}
+load();
+</script>
+</body></html>

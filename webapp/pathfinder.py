@@ -4361,6 +4361,167 @@ async def demo_path(request: Request, src_name: str = Query(default="", max_leng
     return {"paths": paths}
 
 
+# --- Daily "Connect A to B" puzzle (gamification Phase 1a; puzzle.py) --------
+# Public like /demo: the page lives under /demo/ so Cloudflare Access's /demo
+# bypass covers it, and the API under /api/demo/. Built on the first request
+# of the day and kept in memory (the app restarts nightly anyway).
+try:
+    import puzzle as _puzzle
+except ImportError:
+    from webapp import puzzle as _puzzle
+
+_puzzle_cache = {}            # date -> full puzzle (answers included) or None
+_puzzle_lock = threading.Lock()
+
+
+_POLITICAL_NAME = re.compile(r"\b(democratic|republican|pac|victory fund|party|campaign|caucus|white house|"
+                             r"house of representatives|senate|congress|president|governor|committee|dnc|rnc|"
+                             r"trump|biden|obama|clinton|pelosi)\b|\b20\d\d$", re.I)   # "Cory 2020"
+_political_bits = None
+_congress_names = None
+
+
+def _puzzle_political(node):
+    """Politicians and political bodies, kept out of the puzzle: members of
+    Congress (congress_ties.json), anyone or anything holding a public office
+    link, or named like a party/committee."""
+    global _political_bits, _congress_names
+    if not node:
+        return False
+    if _POLITICAL_NAME.search(node) or node.lower() in _puzzle.AVOID:
+        return True
+    if _congress_names is None:
+        _congress_names = {n for k in _load_congress_ties() for n in k.split("|")}
+    if node.lower() in _congress_names or (_get_label(node) or "").lower() in _congress_names:
+        return True
+    i = _igraph_name_to_idx.get(node)
+    if i is None or _igraph_cats_vocab is None:
+        return False
+    if _political_bits is None:
+        _political_bits = sum(1 << b for b, c in enumerate(_igraph_cats_vocab)
+                              if c in ("PUBLIC_OFFICE", "FELLOW_OFFICEHOLDER"))
+    return any(int(_igraph_cats_mask[e]) & _political_bits for e in _igraph_graph.incident(i))
+
+
+def _puzzle_decoys(prev_node, answer_node, exclude):
+    """Plausible wrong answers for one step: other neighbours of the previous
+    step of the same kind (verified people for a person, organizations for an
+    organization), best known first."""
+    verified = _load_demo_verified()
+    want_org = not _looks_like_person(answer_node) or _label_is_org(_get_label(answer_node))
+
+    def ok(nm):
+        if " (in " in nm or nm.isupper():        # period nodes, raw filing names
+            return False
+        if want_org:
+            return not _looks_like_person(nm) or _label_is_org(_get_label(nm))
+        return nm.lower() in verified and not _label_is_org(_get_label(nm))
+    out = []
+    for hub in (prev_node, answer_node):
+        i = _igraph_name_to_idx.get(hub or "")
+        if i is None:
+            continue
+        nbrs = [j for j in _igraph_graph.neighbors(i) if ok(_igraph_nodes[j])]
+        nbrs.sort(key=lambda j: -_igraph_graph.degree(j))
+        out += [_get_label(_igraph_nodes[j]) for j in nbrs[:40]
+                if _igraph_nodes[j] != answer_node and not _puzzle_political(_igraph_nodes[j])]
+        if len(out) >= 12:
+            break
+    if not want_org and len(out) < 3:
+        out += [_get_label(n) for n in _famous() if not _puzzle_political(n)]
+    return out
+
+
+def _puzzle_path(a, b):
+    if _path_process_pool is not None:
+        try:
+            return _path_process_pool.submit(_find_path_dispatch, a, b, 6, 3, False).result(timeout=90)
+        except Exception:
+            logger.exception("puzzle: path pool failed -- computing inline")
+    return _find_path_dispatch(a, b)
+
+
+def _puzzle_for(day):
+    with _puzzle_lock:
+        if day in _puzzle_cache:
+            return _puzzle_cache[day]
+        verified = _load_demo_verified()
+        puz = None
+        for a, b in _puzzle.pair_order(day)[:8]:      # today's pair, then a few fallbacks
+            if a.lower() not in verified or b.lower() not in verified:
+                continue
+            res = _drop_removed_link_paths(_puzzle_path(a, b))
+            for p in _demo_redact_paths(res.get("paths") or [], verified):
+                if _puzzle.playable(p["path"], _puzzle_political):
+                    puz = _puzzle.build(day, a, b, p["path"], _puzzle_decoys)
+                    break
+            if puz:
+                break
+        if puz is None:
+            logger.warning("puzzle: no playable pair for %s", day)
+        _puzzle_cache[day] = puz
+        for old in [d for d in _puzzle_cache if d < day - timedelta(days=2)]:
+            del _puzzle_cache[old]
+        return puz
+
+
+@app.get("/demo/puzzle", response_class=HTMLResponse)
+async def puzzle_page(request: Request):
+    try:
+        page = Path(__file__).with_name("puzzle.html").read_text(encoding="utf-8")
+    except Exception:
+        logger.exception("puzzle page failed to load")
+        return HTMLResponse("<h1>Puzzle unavailable</h1>", status_code=500)
+    if not _is_hooconnex(request):
+        page = page.replace("hooconnex", "sixdegrees")
+    page = _with_web_analytics(page, request)
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/demo/puzzle")
+async def puzzle_today(request: Request):
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    if not _graph_backend_ready():
+        return JSONResponse(status_code=503, content={"error": "warming_up"})
+    day = _puzzle.today()
+    puz = await asyncio.get_event_loop().run_in_executor(None, _puzzle_for, day)
+    if not puz:
+        return JSONResponse(status_code=503, content={"error": "no_puzzle"})
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "puzzle_view",
+                         {"day": puz["day"], "ref": (request.query_params.get("ref") or "")[:40]})
+    return _puzzle.public_view(puz)
+
+
+@app.get("/api/demo/puzzle/guess")
+async def puzzle_guess(request: Request, day: str = Query(..., max_length=10), hop: int = Query(...),
+                       choice: str = Query(default="", max_length=300)):
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "bad_day"})
+    puz = _puzzle_cache.get(d)
+    if not puz:
+        return JSONResponse(status_code=410, content={"error": "puzzle_gone"})
+    res = _puzzle.check(puz, hop, choice)
+    if res is None:
+        return JSONResponse(status_code=400, content={"error": "bad_hop"})
+    return res
+
+
+@app.get("/api/demo/puzzle/done")
+async def puzzle_done(request: Request, day: str = Query(..., max_length=10), score: int = Query(..., ge=0, le=10),
+                      of: int = Query(..., ge=0, le=10)):
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "puzzle_done",
+                         {"day": day, "score": score, "of": of,
+                          "ref": (request.query_params.get("ref") or "")[:40]})
+    return {"ok": True}
+
+
 # --- My links: each user's private/public links (private-service spec, 2026-10-06) ---
 # Logic in my_links.py; decisions in ~/.claude/plans/resilient-doodling-graham.md.
 # Beta flag PRIVATE_LINKS_BETA: unset/"all" -> every logged-in (Cloudflare
