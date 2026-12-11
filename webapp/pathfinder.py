@@ -4047,6 +4047,83 @@ def _cf_access_user_count() -> Optional[int]:
     return len(emails)
 
 
+# Live seat count (2026-12-11). Cloudflare now drops users inactive for a
+# month, freeing their seat, but their emails stay on the allow policies --
+# so the policy count above only grows. Seat holders come from the Access
+# users list (needs the token's "Access: Users Read"); auto-approval runs
+# while fewer than AUTO_APPROVE_SEATS of the plan's 50 are taken, keeping a
+# few free for hand-added testers. If the list can't be read, the old rules
+# apply (policy count vs ACCESS_SEAT_CAP, AUTO_APPROVE_LIMIT approvals).
+_AUTO_APPROVE_SEATS = int(os.environ.get("AUTO_APPROVE_SEATS", "47"))
+_SEAT_PENDING_DAYS = 7      # approved but not signed in yet: holds a seat for this long
+_seat_holders_cache = {"at": 0.0, "emails": None}
+
+
+def _cf_access_seat_holders() -> Optional[set]:
+    """Lower-cased emails holding a Zero Trust seat (Access or Gateway) now,
+    cached 5 minutes. None if Cloudflare can't be read."""
+    import time
+    import requests
+    if time.time() - _seat_holders_cache["at"] < 300:
+        return _seat_holders_cache["emails"]
+    token = os.environ.get("CLOUDFLARE_API_TOKEN")
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    if not token or not account:
+        return None
+    emails = set()
+    try:
+        page = 1
+        while True:
+            got = requests.get(f"https://api.cloudflare.com/client/v4/accounts/{account}/access/users",
+                               params={"page": page, "per_page": 50},
+                               headers={"Authorization": f"Bearer {token}"}, timeout=15).json()
+            if not got.get("success"):
+                logger.warning("seat holders: list users failed: %s", got.get("errors"))
+                emails = None
+                break
+            for u in got.get("result") or []:
+                if u.get("access_seat") or u.get("gateway_seat"):
+                    e = (u.get("email") or "").strip().lower()
+                    if e:
+                        emails.add(e)
+            info = got.get("result_info") or {}
+            if page >= (info.get("total_pages") or 1):
+                break
+            page += 1
+    except Exception:
+        logger.exception("seat holders failed")
+        emails = None
+    _seat_holders_cache.update(at=time.time(), emails=emails)
+    return emails
+
+
+def _signup_capacity(c, site: str) -> dict:
+    """Is there room, and would a request from `site` be auto-approved?
+    `c` is a cursor on the access-request db. Returns
+    {"mode": "seats"|"legacy", "taken", "limit", "full", "auto", "auto_used"}."""
+    auto_on = site == "hooconnex.com" and _AUTO_APPROVE_LIMIT > 0 and bool(_CF_ACCESS_POLICY_ID_HOOCONNEX)
+    holders = _cf_access_seat_holders()
+    if holders is not None:
+        since = (datetime.now(timezone.utc) - timedelta(days=_SEAT_PENDING_DAYS)).isoformat()
+        pending = {(r["submitter_email"] or "").strip().lower() for r in c.execute(
+            "SELECT submitter_email FROM service_items WHERE item_type = 'access_request' "
+            "AND status = 'approved' AND reviewed_at >= ?", (since,)).fetchall()}
+        taken = len(holders | (pending - {""}))
+        full = taken >= _AUTO_APPROVE_SEATS
+        return {"mode": "seats", "taken": taken, "limit": _AUTO_APPROVE_SEATS, "full": full,
+                "auto": auto_on and not full, "auto_used": None}
+    users = _cf_access_user_count()
+    full = users is not None and users >= _ACCESS_SEAT_CAP
+    auto, auto_used = False, None
+    if auto_on and not full:
+        auto_used = c.execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'access_request' "
+                              "AND reviewed_by = ?", (_AUTO_APPROVER,)).fetchone()["n"]
+        full = auto_used >= _AUTO_APPROVE_LIMIT
+        auto = not full
+    return {"mode": "legacy", "taken": users, "limit": _ACCESS_SEAT_CAP, "full": full,
+            "auto": auto, "auto_used": auto_used}
+
+
 def _access_request_site(item) -> str:
     """The site an access request came from (metadata.site, set at submit
     time). Requests from before hooconnex existed have none: sixdegrees.net."""
@@ -6522,20 +6599,15 @@ def _instant_access_open() -> bool:
     """Would a hooconnex request submitted now be auto-approved? Same test as
     request_access_submit, so the page never promises instant access the
     submit won't give (2026-12-11)."""
-    if _AUTO_APPROVE_LIMIT <= 0 or not _CF_ACCESS_POLICY_ID_HOOCONNEX:
-        return False
-    users = _cf_access_user_count()
-    if users is not None and users >= _ACCESS_SEAT_CAP:
-        return False
     try:
         conn = db.connect(_test_department_db_path())
-        used = conn.cursor().execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'access_request' "
-                                     "AND reviewed_by = ?", (_AUTO_APPROVER,)).fetchone()["n"]
-        conn.close()
+        try:
+            return _signup_capacity(conn.cursor(), "hooconnex.com")["auto"]
+        finally:
+            conn.close()
     except Exception:
         logger.exception("instant-access check failed")
         return False
-    return used < _AUTO_APPROVE_LIMIT
 
 
 # hooconnex's sign-up page (2026-12-11): ad visitors opened the old "Request
@@ -6592,10 +6664,11 @@ async def request_access_submit(req: AccessRequest, request: Request):
     if not await loop.run_in_executor(None, _turnstile_ok, req.turnstile_token, ip):
         return JSONResponse(status_code=400, content={"success": False, "error": "Verification failed. Please try again."})
     _record_access_request(ip)
-    users = await loop.run_in_executor(None, _cf_access_user_count)
-    full = users is not None and users >= _ACCESS_SEAT_CAP
-    auto = False
-    auto_used = None
+    # Fetch the Cloudflare counts off the event loop; _signup_capacity below
+    # then reads them from the 5-minute caches.
+    if await loop.run_in_executor(None, _cf_access_seat_holders) is None:
+        await loop.run_in_executor(None, _cf_access_user_count)
+    cap = None
     try:
         conn = db.connect(_test_department_db_path())
         c = conn.cursor()
@@ -6614,13 +6687,8 @@ async def request_access_submit(req: AccessRequest, request: Request):
         if any(_row_site(r["metadata"]) == site for r in prior):
             conn.close()
             return accepted
-        if site == "hooconnex.com" and not full and _AUTO_APPROVE_LIMIT > 0 and _CF_ACCESS_POLICY_ID_HOOCONNEX:
-            auto_used = c.execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'access_request' "
-                                  "AND reviewed_by = ?", (_AUTO_APPROVER,)).fetchone()["n"]
-            if auto_used >= _AUTO_APPROVE_LIMIT:
-                full = True
-            else:
-                auto = True
+        cap = _signup_capacity(c, site)
+        full, auto, auto_used = cap["full"], cap["auto"], cap["auto_used"]
         if full:
             accepted = {"success": True, "message": (
                 f"Sorry, {site} is full for now. We're keeping it to a small group while we get started. "
@@ -6652,18 +6720,23 @@ async def request_access_submit(req: AccessRequest, request: Request):
             except Exception:
                 logger.exception("auto-approve: marking request approved failed (Cloudflare already allows it)")
             _access_user_count_cache.update(at=0.0, count=None)
+            _seat_holders_cache.update(at=0.0, emails=None)
             sent = await loop.run_in_executor(None, _send_access_approved_email, email, site)
             accepted = {"success": True, "message": (
                 f"You're in! We've emailed you a link. Sign in at {site} with this email address.")}
-            auto_note = (f"\n\nAUTO-APPROVED ({auto_used + 1} of {_AUTO_APPROVE_LIMIT}); "
+            counted = (f"seat {cap['taken'] + 1} of {cap['limit']}" if cap["mode"] == "seats"
+                       else f"{auto_used + 1} of {_AUTO_APPROVE_LIMIT}")
+            auto_note = (f"\n\nAUTO-APPROVED ({counted}); "
                          + ("approval email sent." if sent.get("success") else f"approval email NOT sent: {sent.get('error')}"))
         else:
             logger.warning("auto-approve failed, left for manual review: %s", msg)
             auto_note = f"\n\nAuto-approve FAILED ({msg}); review it by hand."
-    if full and auto_used is not None:
+    if full and cap["mode"] == "seats":
+        full_note = f"\n\n{cap['taken']} of {cap['limit']} seats taken -- told them we're full."
+    elif full and auto_used is not None:
         full_note = f"\n\nAll {_AUTO_APPROVE_LIMIT} auto-approvals used -- told them we're full."
     elif full:
-        full_note = f"\n\n{users} of {_ACCESS_SEAT_CAP} spots used -- told them we're full."
+        full_note = f"\n\n{cap['taken']} of {_ACCESS_SEAT_CAP} spots used -- told them we're full."
     else:
         full_note = ""
     summary = (f"New {site} {'WAITING-LIST' if full else 'access'} request: {email}" + (f" ({handle})" if handle else "")
