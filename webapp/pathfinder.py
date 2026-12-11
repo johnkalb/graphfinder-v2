@@ -510,6 +510,7 @@ def _prebuild_path_lookups():
 
 
 _app_started_at = None
+_MEM_PLAN_MB = int(os.environ.get("MEM_PLAN_MB", "16384"))
 
 
 async def _memory_log_loop():
@@ -522,12 +523,15 @@ async def _memory_log_loop():
             m = _memory_snapshot()
             if m:
                 procs = m.get("processes") or []
-                app_pss = sum(p.get("pss_mb") or 0 for p in procs if p.get("role") == "app")
-                kids = [p.get("pss_mb") or 0 for p in procs if p.get("role") == "child"]
                 used, lim = m.get("cgroup_used_mb"), m.get("cgroup_limit_mb")
+                # DO's cgroup reports no real limit (2026-12-11: 8 EB), so
+                # measure against the plan's size: apps-d-4vcpu-16gb.
+                if not lim or lim > _MEM_PLAN_MB:
+                    lim = _MEM_PLAN_MB
                 pct = round(100 * used / lim) if used and lim else None
-                logger.warning("MEM used=%s limit=%s pct=%s app_pss=%s workers_pss=%s",
-                               used, lim, pct, app_pss, kids)
+                # per-process Pss/RSS read as 0 on DO; only count the workers
+                logger.warning("MEM used=%s limit=%s pct=%s workers=%d", used, lim, pct,
+                               sum(1 for p in procs if p.get("role") == "child"))
         except Exception:
             logger.exception("memory log failed")
         await asyncio.sleep(300)
