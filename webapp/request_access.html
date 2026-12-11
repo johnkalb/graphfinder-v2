@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get your own map · hooconnex</title>
+<meta name="description" content="Add where you've worked and studied, and see who can introduce you to the person you need to reach.">
+__TURNSTILE_SCRIPT__
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --ok:#3fb950; --err:#f85149; --chip:#21262d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --ok:#1a7f37; --err:#cf222e; --chip:#eaeef2; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:40px 16px 64px; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1.5rem; font-size:.95rem; }
+  .topbar a { color:var(--accent); text-decoration:none; }
+  h1 { font-size:1.7rem; margin:0 0 .5rem; }
+  p.lead { color:var(--muted); margin:0 0 1.25rem; }
+  ul.how { margin:0 0 1.5rem; padding:0; list-style:none; }
+  ul.how li { padding:.45rem 0 .45rem 1.9rem; position:relative; }
+  ul.how li span { position:absolute; left:0; top:.45rem; width:1.4rem; height:1.4rem; border-radius:50%; background:var(--chip); color:var(--accent); font-size:.8rem; font-weight:700; text-align:center; line-height:1.4rem; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:20px; }
+  .offer { margin:0 0 .9rem; font-weight:600; }
+  label { display:block; font-weight:600; margin:0 0 .3rem; font-size:.95rem; }
+  input { width:100%; padding:.65rem .7rem; margin:0 0 1rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  button { width:100%; padding:.75rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  .cf-turnstile { margin:0 0 1rem; }
+  #result { margin-top:1rem; min-height:1.5em; }
+  #result.ok { color:var(--ok); font-weight:600; } #result.err { color:var(--err); }
+  footer { margin-top:1.5rem; color:var(--muted); font-size:.85rem; }
+</style></head>
+<body><main>
+  <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/demo?from=access">Try the demo</a></div>
+  <h1 id="title">See who can introduce you</h1>
+  <p class="lead">hooconnex maps __NODES__ people and organizations from public records. Add where you've worked and studied, and it shows how close you are to anyone in it, and who along the way could introduce you.</p>
+  <ul class="how">
+    <li><span>1</span>Add a few places: employers, schools, boards.</li>
+    <li><span>2</span>See how many steps you are from well-known people.</li>
+    <li><span>3</span>Search for anyone you want to reach and see the path.</li>
+  </ul>
+  <form class="panel" id="f" novalidate>
+    <p class="offer">__OFFER__</p>
+    <label for="email">Your email</label>
+    <input id="email" name="email" type="email" autocomplete="email" inputmode="email" required maxlength="254" placeholder="you@example.com">
+    <div class="hp" aria-hidden="true"><label for="website">Website</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+    __TURNSTILE_WIDGET__
+    <button id="submit" type="submit">__BUTTON__</button>
+    <div id="result" role="status" aria-live="polite"></div>
+  </form>
+  <footer>We only use your email to sign you in to hooconnex.com. No newsletters, and we never share it.</footer>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+// where the visitor came from (demo-result-fb-boor, puzzle-share, landing…), kept for the admin queue
+const viaParam = (params.get('from') || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 30);
+const viaTag = viaParam ? `[via ${viaParam}]` : '';
+// arriving from a demo result: "Your path to <name> starts here"
+const to = (params.get('to') || '').replace(/[<>]/g, '').trim().slice(0, 80);
+if (to) document.getElementById('title').textContent = 'Your path to ' + to + ' starts here';
+document.getElementById('f').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const out = document.getElementById('result'), btn = document.getElementById('submit');
+  const email = document.getElementById('email').value.trim();
+  if (!email || !email.includes('@')) { out.className = 'err'; out.textContent = 'Please enter a valid email address.'; return; }
+  const tsEl = document.querySelector('[name="cf-turnstile-response"]');
+  btn.disabled = true; out.className = ''; out.textContent = 'Sending…';
+  try {
+    const res = await fetch('/request-access/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, handle: null, note: (viaTag + (to ? ' [to ' + to + ']' : '')).trim() || null,
+        website: document.getElementById('website').value || null, turnstile_token: tsEl ? tsEl.value : null }) });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok && d.success) { out.className = 'ok'; out.textContent = d.message; document.getElementById('f').reset(); }
+    else { out.className = 'err'; out.textContent = d.error || 'Something went wrong. Please try again later.';
+           if (window.turnstile) window.turnstile.reset(); btn.disabled = false; }
+  } catch (e) { out.className = 'err'; out.textContent = 'Network error. Please try again.'; btn.disabled = false; }
+});
+</script>
+</body></html>

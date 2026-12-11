@@ -388,3 +388,32 @@ def test_auto_approve_off_when_limit_zero(client, tester_data_dir, auto_on, monk
     r, cf, mail, tg = _auto_submit(client, "manual@example.org")
     assert r.json()["message"].startswith("Thanks!")
     cf.assert_not_called()
+
+
+# --- hooconnex sign-up page (2026-12-11) --------------------------------------
+
+def test_hooconnex_page_promises_instant_access_only_while_auto_approve_has_room(client, tester_data_dir, auto_on):
+    with patch("pathfinder._cf_access_user_count", return_value=5):
+        page = client.get("/request-access", headers=HOO).text
+    assert "You're in right away" in page and "Get my map" in page
+    assert "Fediverse" not in page and "reviewed by hand" not in page and "__" not in page
+    for i in (1, 2):
+        _auto_submit(client, f"room{i}@example.org")
+    with patch("pathfinder._cf_access_user_count", return_value=5):
+        page = client.get("/request-access", headers=HOO).text
+    assert "Join the waiting list" in page and "right away" not in page
+
+
+def test_hooconnex_page_waitlists_when_seats_full(client, auto_on):
+    with patch("pathfinder._cf_access_user_count", return_value=pf._ACCESS_SEAT_CAP):
+        assert "Join the waiting list" in client.get("/request-access", headers=HOO).text
+
+
+def test_hooconnex_page_waitlists_when_auto_approve_off(client, monkeypatch):
+    monkeypatch.setattr(pf, "_AUTO_APPROVE_LIMIT", 0)
+    assert "Join the waiting list" in client.get("/request-access", headers=HOO).text
+
+
+def test_demo_result_carries_target_name_to_signup(client):
+    page = client.get("/demo").text
+    assert "Get your own map" in page and '"&to=" + encodeURIComponent(to)' in page

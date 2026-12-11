@@ -149,7 +149,7 @@ function finish(fresh) {
   const pitch = el("p", "pitch");
   pitch.append("With your own account, the chain starts from ", el("b", "", "you"),
                " and ends at the funder, employer or board member you want to reach. ");
-  const a = el("a", "", "Request access"); a.href = "/request-access?from=puzzle" + (refTag ? "-" + refTag : "");
+  const a = el("a", "", "Get your own map"); a.href = "/request-access?from=puzzle" + (refTag ? "-" + refTag : "");
   pitch.append(a, ". A new puzzle comes out every day.");
   box.appendChild(pitch);
   d.appendChild(box);

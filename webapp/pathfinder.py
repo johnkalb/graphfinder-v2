@@ -6425,19 +6425,54 @@ async def fediverse_well_known(request: Request):
     return RedirectResponse(f"https://{_FEDIVERSE_HOST}{request.url.path}{query}", status_code=301)
 
 
+def _instant_access_open() -> bool:
+    """Would a hooconnex request submitted now be auto-approved? Same test as
+    request_access_submit, so the page never promises instant access the
+    submit won't give (2026-12-11)."""
+    if _AUTO_APPROVE_LIMIT <= 0 or not _CF_ACCESS_POLICY_ID_HOOCONNEX:
+        return False
+    users = _cf_access_user_count()
+    if users is not None and users >= _ACCESS_SEAT_CAP:
+        return False
+    try:
+        conn = db.connect(_test_department_db_path())
+        used = conn.cursor().execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'access_request' "
+                                     "AND reviewed_by = ?", (_AUTO_APPROVER,)).fetchone()["n"]
+        conn.close()
+    except Exception:
+        logger.exception("instant-access check failed")
+        return False
+    return used < _AUTO_APPROVE_LIMIT
+
+
+# hooconnex's sign-up page (2026-12-11): ad visitors opened the old "Request
+# access / private beta / reviewed by hand" form and none sent it. This one is
+# email-only, says what you get, and says "instant" only while auto-approval
+# has room. sixdegrees.net keeps _REQUEST_ACCESS_HTML.
+_HOO_ACCESS_OFFERS = {
+    True: ("Free during the beta. You're in right away, and we'll email you a sign-in link.", "Get my map"),
+    False: ("We're keeping the beta small for now. Leave your email and we'll let you know as soon as a spot opens.",
+            "Join the waiting list"),
+}
+
+
 @app.get("/request-access", response_class=HTMLResponse)
 async def request_access_page(request: Request):
     site_key = os.environ.get("TURNSTILE_SITE_KEY")
     page = _REQUEST_ACCESS_HTML
     if _is_hooconnex(request):
-        page = page.replace("sixdegrees.net", "hooconnex.com")
+        page = Path(__file__).with_name("request_access.html").read_text(encoding="utf-8")
+        instant = await asyncio.get_running_loop().run_in_executor(None, _instant_access_open)
+        offer, button = _HOO_ACCESS_OFFERS[instant]
+        page = (page.replace("__OFFER__", offer).replace("__BUTTON__", button)
+                .replace("__NODES__", _graph_size_words()[1]))
     if site_key:
         page = page.replace("__TURNSTILE_SCRIPT__",
                             '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>')
         page = page.replace("__TURNSTILE_WIDGET__", f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>')
     else:
         page = page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
-    return HTMLResponse(_with_web_analytics(page, request))
+    return HTMLResponse(_with_web_analytics(page, request), headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/request-access/submit")

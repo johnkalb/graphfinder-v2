@@ -45,7 +45,7 @@
   footer { margin-top:2rem; color:var(--muted); font-size:.85rem; }
 </style></head>
 <body><main>
-  <div class="topbar"><span></span><a class="btn ghost" href="/request-access?from=demo-top">Request access</a></div>
+  <div class="topbar"><span></span><a class="btn ghost" href="/request-access?from=demo-top">Get your own map</a></div>
   <h1>How are they connected?</h1>
   <p class="lead">Pick two public figures. sixdegrees traces the shortest chain of real-world ties between them: boards, donations, court and government filings, film credits and news.</p>
 
@@ -77,8 +77,8 @@
 
   <div class="cta panel">
     This demo covers about 270,000 verified public figures. The full sixdegrees graph maps 3.4 million people and
-    organizations, with the evidence behind every link. It's in private beta:
-    <a href="/request-access?from=demo">request access</a>.
+    organizations, with the evidence behind every link. With your own map, paths start from <b>you</b>.
+    It's free during the beta: <a href="/request-access?from=demo">get your own map</a>.
   </div>
   <footer>Only verified public figures are named here. Anyone else on a path is shown as “a private individual”.
     Links come from public records; a link means the two appear together in a record, not that they know each other well.</footer>
@@ -98,7 +98,7 @@ const chosen = { src: null, tgt: null };
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || params.get("utm_source") || document.referrer.split("/")[2] || "").slice(0, 40);
 const refTag = ref.replace(/[^a-z0-9_-]/gi, "").slice(0, 14);
-const via = (where) => "/request-access?from=demo-" + where + (refTag ? "-" + refTag : "");
+const via = (where, to) => "/request-access?from=demo-" + where + (refTag ? "-" + refTag : "") + (to ? "&to=" + encodeURIComponent(to) : "");
 document.querySelector(".topbar a.btn").href = via("top");
 document.querySelector(".cta a").href = via("bottom");
 if (/^(fb|ig|facebook|instagram)/i.test(ref) || /facebook|instagram/i.test(document.referrer)) document.getElementById("adnote").hidden = false;
@@ -162,7 +162,7 @@ async function run(auto) {
     const r = await fetch(`/api/demo/path?src_name=${encodeURIComponent(chosen.src)}&tgt_name=${encodeURIComponent(chosen.tgt)}&ref=${encodeURIComponent(ref)}${auto ? "&auto=1" : ""}`);
     const d = await r.json().catch(() => ({}));
     if (auto && !r.ok) return showStatus("");
-    if (r.status === 429) return showStatus("You've reached the demo's hourly limit. Request access for unlimited searches.", true);
+    if (r.status === 429) return showStatus("You've reached the demo's hourly limit. Get your own map for unlimited searches.", true);
     if (r.status === 503) return showStatus("The graph is still loading after an update — try again in a minute.", true);
     if (!r.ok) return showStatus(d.detail || "Something went wrong. Please try again.", true);
     if (!d.paths.length) return showStatus(auto ? "" : "No connection found within six steps.");
@@ -186,7 +186,7 @@ async function run(auto) {
       box.appendChild(ol); out.appendChild(box);
       if (i === 0) {
         const after = document.createElement("div"); after.className = "after panel";
-        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via(auto ? "example" : "result") + '">Request access</a>'
+        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via(auto ? "example" : "result", auto ? "" : chosen.tgt).replace(/"/g, "&quot;") + '">Get your own map</a>'
           + (auto ? '<p class="again"><a href="#src">Try two other names</a></p>' : '');
         out.appendChild(after);
       }
