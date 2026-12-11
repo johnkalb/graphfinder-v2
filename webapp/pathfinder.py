@@ -66,6 +66,10 @@ async def log_requests(request: Request, call_next):
         
     process_time = (time.time() - start_time) * 1000
     _log_performance_metrics(request.url.path, process_time, response.status_code)
+    if process_time >= _SLOW_REQUEST_MS:
+        # TIMING lines (2026-12-11) let the run logs show which screens are
+        # slow. Route only (first 3 segments), never the query string.
+        logger.warning("TIMING %s %d %d", _timing_route(request.url.path), process_time, response.status_code)
     _note_visit(request)
 
     # Log anonymous user behavior event (excluding health/debug/metrics paths,
@@ -505,6 +509,30 @@ def _prebuild_path_lookups():
     _get_node_sci("")
 
 
+_app_started_at = None
+
+
+async def _memory_log_loop():
+    """MEM line every 5 minutes (2026-12-11): container use vs limit, the
+    app and the forked path workers. An unexplained restart on 2026-12-11
+    left no trace; the 2026-11-29 ones were out-of-memory kills."""
+    import asyncio
+    while True:
+        try:
+            m = _memory_snapshot()
+            if m:
+                procs = m.get("processes") or []
+                app_pss = sum(p.get("pss_mb") or 0 for p in procs if p.get("role") == "app")
+                kids = [p.get("pss_mb") or 0 for p in procs if p.get("role") == "child"]
+                used, lim = m.get("cgroup_used_mb"), m.get("cgroup_limit_mb")
+                pct = round(100 * used / lim) if used and lim else None
+                logger.warning("MEM used=%s limit=%s pct=%s app_pss=%s workers_pss=%s",
+                               used, lim, pct, app_pss, kids)
+        except Exception:
+            logger.exception("memory log failed")
+        await asyncio.sleep(300)
+
+
 async def _warm_up_graph():
     """Loads the active backend's graph in a background task, kicked off
     from startup() rather than run inline there -- run_in_executor offloads
@@ -551,6 +579,9 @@ async def _warm_up_graph():
             _create_path_process_pool()
         except Exception:
             logger.exception("path process pool failed to start; path searches run inline")
+    if _app_started_at is not None:
+        import time
+        logger.warning("READY graph loaded %ds after start", time.time() - _app_started_at)
 
 
 def _freeze_loaded_data():
@@ -575,7 +606,11 @@ async def startup():
     init_legal_compliance_db(str(DATA_DIR / "legal_compliance.db"))
     init_mentioned_with_cache_db(str(DATA_DIR / "mentioned_with_cache.db"))
     import asyncio
+    global _app_started_at
+    import time
+    _app_started_at = time.time()
     asyncio.create_task(_warm_up_graph())
+    asyncio.create_task(_memory_log_loop())
     asyncio.create_task(_qa_worker_loop())
     # Configure the encrypted, prefix-sharded manifest only when production
     # secrets and the generated shard directory are present. Never log or
@@ -934,6 +969,16 @@ def _flush_visits():
         conn.commit()
     finally:
         conn.close()
+
+
+_SLOW_REQUEST_MS = int(os.environ.get("SLOW_REQUEST_MS", "1000"))
+
+
+def _timing_route(path: str) -> str:
+    """/api/node/Some Name/details -> /api/node/... : groups per-name routes
+    and keeps names out of TIMING lines and the admin timings report."""
+    parts = [p for p in path.split("/") if p]
+    return "/" + "/".join(parts[:3]) + ("/..." if len(parts) > 3 else "")
 
 
 def _log_performance_metrics(route: str, latency_ms: float, status_code: int):
@@ -5194,6 +5239,50 @@ def _contrib_summary(email):
     if fresh:     # once per change of links/places, not per page view
         _measure_log("contrib_start", _measure.start_event(email, res, affs))
     return res
+
+
+@app.get("/api/admin/timings")
+async def admin_timings(request: Request, days: int = Query(1, ge=1, le=30)):
+    """How long requests take, per route, over the last `days` days
+    (request_logs, written for every request by log_requests)."""
+    err = _require_admin(request)
+    if err:
+        return err
+
+    def load():
+        since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = db.connect(str(DATA_DIR / "ops_metrics.db"))
+        try:
+            c = conn.cursor()
+            c.execute("SELECT route, latency_ms, status_code FROM request_logs WHERE timestamp >= ?", (since,))
+            return [dict(r) for r in c.fetchall()]
+        finally:
+            conn.close()
+    rows = await asyncio.get_event_loop().run_in_executor(None, load)
+    return {"days": days, "requests": len(rows), "routes": _timings_summary(rows)}
+
+
+def _timings_summary(rows, min_count=3):
+    """Per-route p50 / p90 / max latency (ms), slow and 503 counts; slowest p90 first."""
+    by = collections.defaultdict(list)
+    errs = collections.Counter()
+    for r in rows:
+        route = _timing_route(r.get("route") or "")
+        if route.startswith(("/static", "/demo/img", "/.well-known")):
+            continue
+        by[route].append(float(r.get("latency_ms") or 0))
+        if r.get("status_code") == 503:
+            errs[route] += 1
+    out = []
+    for route, xs in by.items():
+        if len(xs) < min_count:
+            continue
+        xs.sort()
+        pick = lambda q: round(xs[min(len(xs) - 1, int(q * len(xs)))])
+        out.append({"route": route, "n": len(xs), "p50_ms": pick(0.5), "p90_ms": pick(0.9), "max_ms": round(xs[-1]),
+                    "over_3s": sum(1 for x in xs if x > 3000), "status_503": errs[route]})
+    out.sort(key=lambda d: -d["p90_ms"])
+    return out
 
 
 @app.get("/api/admin/measure")
