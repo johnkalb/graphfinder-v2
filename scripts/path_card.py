@@ -58,7 +58,8 @@ SIZES = {"square": (1080, 1080), "portrait": (1080, 1350)}
 
 
 def fetch_paths(src, tgt):
-    url = API + "?" + urllib.parse.urlencode({"src_name": src, "tgt_name": tgt})
+    # ref=path-card keeps these calls out of the visitor counts (visitors.py, morning check).
+    url = API + "?" + urllib.parse.urlencode({"src_name": src, "tgt_name": tgt, "ref": "path-card"})
     req = urllib.request.Request(url, headers={"User-Agent": "hooconnex-path-card/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
@@ -176,6 +177,34 @@ body {{ font-family:'Inter','Segoe UI',sans-serif; color:#1f2328; position:relat
 </body></html>"""
 
 
+def stat_html(big, headline, sub, note, cta, size):
+    """A one-fact card: headline, a big number or phrase, a line under it."""
+    w, h = SIZES[size]
+    big_fs = 300 if len(big) <= 3 else (180 if len(big) <= 6 else 96)
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+{font_css()}
+* {{ margin:0; padding:0; box-sizing:border-box; }}
+html, body {{ width:{w}px; height:{h}px; overflow:hidden; background:#f6f8fa; }}
+body {{ font-family:'Inter','Segoe UI',sans-serif; color:#1f2328; position:relative; }}
+#head {{ position:absolute; left:72px; right:72px; top:64px; font-weight:700; font-size:68px;
+        line-height:1.05; letter-spacing:-0.02em; }}
+#mid {{ position:absolute; left:72px; right:72px; top:260px; bottom:200px; display:flex;
+        flex-direction:column; justify-content:center; }}
+#big {{ font-weight:700; font-size:{big_fs}px; line-height:1; color:#0969da; letter-spacing:-0.03em; }}
+#sub {{ margin-top:28px; font-size:40px; line-height:1.3; }}
+#note {{ margin-top:22px; font-size:26px; line-height:1.4; color:#59636e; }}
+#foot {{ position:absolute; left:72px; right:72px; bottom:64px; display:flex; align-items:center;
+        justify-content:space-between; }}
+#brand {{ font-weight:700; font-size:40px; }}
+#brand span {{ color:#0969da; }}
+#cta {{ background:#0969da; color:#fff; font-weight:700; font-size:30px; padding:16px 28px; border-radius:12px; }}
+</style></head><body>
+<div id="head">{esc(headline)}</div>
+<div id="mid"><div id="big">{esc(big)}</div><div id="sub">{esc(sub)}</div><div id="note">{esc(note)}</div></div>
+<div id="foot"><div id="brand">hoo<span>connex</span>.com</div><div id="cta">{esc(cta)}</div></div>
+</body></html>"""
+
+
 def render(pages, out_dir):
     from playwright.sync_api import sync_playwright
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -214,7 +243,18 @@ def main():
     ap.add_argument("--headline", help="override the answer card's headline")
     ap.add_argument("--cta", default="Find your own path →")
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--stat", help='one-fact card: the big number or phrase, e.g. "4" (use with --headline, --sub, --note)')
+    ap.add_argument("--sub", default="", help="stat card: the line under the big number")
+    ap.add_argument("--note", default="", help="stat card: small print")
+    ap.add_argument("--name", help="stat card: file name (without .png)")
     a = ap.parse_args()
+
+    if a.stat:
+        name = (a.name or slug(a.headline or a.stat)) + ("" if a.size == "square" else "-portrait") + ".png"
+        for p in render([(name, SIZES[a.size], stat_html(a.stat, a.headline or "", a.sub, a.note, a.cta, a.size))],
+                        a.out_dir):
+            print(p)
+        return
 
     if a.manual:
         steps = steps_from_manual(a.manual)
