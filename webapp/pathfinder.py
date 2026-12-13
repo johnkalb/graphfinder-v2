@@ -6752,6 +6752,80 @@ async def request_access_submit(req: AccessRequest, request: Request):
     return accepted
 
 
+# "Keep me posted" (2026-12-13): a lighter ask than an account, to measure
+# interest from ad and post traffic. Lives under /request-access so the
+# existing Cloudflare Access bypass covers it. Stored as service_items rows of
+# item_type 'updates_signup' with status 'subscribed', so they stay out of the
+# access-review queue. Nothing is emailed to the address, so the form can't be
+# used to send mail to someone else; honeypot + the hourly per-IP limit keep
+# junk down without a Turnstile widget on every page.
+class UpdatesSignup(BaseModel):
+    email: str = Field(..., max_length=254)
+    source: Optional[str] = Field(None, max_length=80)   # where the form was, e.g. "landing", "demo-fb-boor"
+    website: Optional[str] = None                         # honeypot
+
+
+_UPDATES_OK = {"success": True, "message": "Thanks! We'll keep you posted. No spam, and you can ask us to stop any time."}
+
+
+def _store_updates_signup(email: str, source: str, site: str) -> bool:
+    """Insert unless this email already signed up; True if it's new."""
+    conn = db.connect(_test_department_db_path())
+    try:
+        c = conn.cursor()
+        if c.execute("SELECT 1 FROM service_items WHERE item_type = 'updates_signup' AND submitter_email = ?",
+                     (email,)).fetchone():
+            return False
+        c.execute("INSERT INTO service_items (item_type, status, priority, subject, body, submitter_email, metadata) "
+                  "VALUES ('updates_signup', 'subscribed', 'low', ?, '', ?, ?)",
+                  (f"Keep me posted: {email}", email, json.dumps({"source": source, "site": site})))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def _updates_signup_count() -> Optional[int]:
+    try:
+        conn = db.connect(_test_department_db_path())
+        try:
+            row = conn.cursor().execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'updates_signup'").fetchone()
+            return row["n"] if row else 0
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("updates signup count failed")
+        return None
+
+
+@app.post("/request-access/updates")
+async def updates_signup(req: UpdatesSignup, request: Request):
+    if req.website:
+        return _UPDATES_OK  # honeypot tripped: pretend success, store nothing
+    ip = request.headers.get("CF-Connecting-IP") or (request.client.host if request.client else "unknown")
+    if _access_request_rate_limited(ip):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many requests. Please try again later."})
+    email = req.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        return JSONResponse(status_code=400, content={"success": False, "error": "Please enter a valid email address."})
+    source = re.sub(r"[^A-Za-z0-9_.-]", "", (req.source or ""))[:80] or "-"
+    site = "hooconnex.com" if _is_hooconnex(request) else "sixdegrees.net"
+    _record_access_request(ip)
+    loop = asyncio.get_running_loop()
+    try:
+        new = await loop.run_in_executor(None, _store_updates_signup, email, source, site)
+    except Exception:
+        logger.exception("updates signup insert failed")
+        return JSONResponse(status_code=500, content={"success": False, "error": "Something went wrong. Please try again later."})
+    logger.info("UPDATES signup source=%s new=%s", source, new)
+    if new:
+        total = await loop.run_in_executor(None, _updates_signup_count)
+        await loop.run_in_executor(None, _notify_telegram,
+                                   f"New 'keep me posted' signup on {site}: {email} (from {source})"
+                                   + (f"\n{total} on the list so far." if total is not None else ""))
+    return _UPDATES_OK
+
+
 @app.get("/api/service/queue")
 async def get_service_queue(request: Request, status: Optional[str] = "new", item_type: Optional[str] = None,
                              limit: int = 25, sort: str = "created_at"):

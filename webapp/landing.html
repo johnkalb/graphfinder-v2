@@ -52,6 +52,14 @@
   .closing { text-align:center; }
   .closing p { color:var(--muted); max-width:36rem; margin:0 auto 1.4rem; }
   .closing .ctas { justify-content:center; }
+  .kmp { margin:1.4rem 0 0; max-width:30rem; }
+  .kmp label { display:block; font-size:.92rem; color:var(--muted); margin:0 0 .45rem; }
+  .kmp-row { display:flex; gap:.5rem; }
+  .kmp input[type=email] { flex:1; min-width:0; padding:.65rem .8rem; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); font:inherit; }
+  .kmp button { cursor:pointer; font:inherit; }
+  .kmp .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .kmp-msg { margin:.45rem 0 0; font-size:.9rem; min-height:1.2em; }
+  .closing .kmp { margin:1.6rem auto 0; text-align:left; }
   footer { padding:2rem 0 3rem; color:var(--muted); font-size:.85rem; border-top:1px solid var(--border); }
   @media (max-width:760px) {
     .hero { grid-template-columns:1fr; padding-top:2rem; gap:2rem; }
@@ -82,6 +90,13 @@
       </div>
       <p class="puzzle-link"><a href="/demo/puzzle?ref=landing">Play today's connection puzzle &rarr;</a></p>
       <p class="fine">Free during the beta. Early users get in right away, with a sign-in link by email. Already approved? <a href="/?signin=1">Sign in</a>.</p>
+      <form class="kmp" data-where="landing-top" novalidate>
+        <label for="kmp-top">Not ready to sign up? We'll email you the most surprising connections we find, now and then.</label>
+        <div class="kmp-row"><input id="kmp-top" type="email" name="email" placeholder="Your email" autocomplete="email" required>
+          <button class="btn" type="submit">Keep me posted</button></div>
+        <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+        <p class="kmp-msg" role="status"></p>
+      </form>
     </div>
     <div class="chain" aria-label="Example of a connection chain">
       <p class="cap">An example route</p>
@@ -138,9 +153,34 @@
       <a class="btn primary" href="/demo?ref=landing">Try the demo</a>
       <a class="btn" href="/request-access?from=landing">Get your own map</a>
     </div>
+    <form class="kmp" data-where="landing-bottom" novalidate>
+      <label for="kmp-bottom">Or just keep me posted: the most surprising connections we find, by email now and then.</label>
+      <div class="kmp-row"><input id="kmp-bottom" type="email" name="email" placeholder="Your email" autocomplete="email" required>
+        <button class="btn" type="submit">Keep me posted</button></div>
+      <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+      <p class="kmp-msg" role="status"></p>
+    </form>
   </section>
 
   <footer>hooconnex.com &bull; built from public records &bull; <a href="/?signin=1">Sign in</a></footer>
 </div>
+<script>
+(() => {
+  const ref = (new URLSearchParams(location.search).get("ref") || "").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40);
+  document.querySelectorAll("form.kmp").forEach(f => f.addEventListener("submit", async e => {
+    e.preventDefault();
+    const msg = f.querySelector(".kmp-msg"), btn = f.querySelector("button"), email = f.email.value.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.textContent = "Please enter a valid email address."; return; }
+    btn.disabled = true; msg.textContent = "Sending…";
+    try {
+      const r = await fetch("/request-access/updates", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, website: f.website.value, source: f.dataset.where + (ref ? "-" + ref : "") }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.success) { f.querySelector(".kmp-row").hidden = true; msg.textContent = d.message; }
+      else { msg.textContent = d.error || "Something went wrong. Please try again."; btn.disabled = false; }
+    } catch { msg.textContent = "Something went wrong. Please try again."; btn.disabled = false; }
+  }));
+})();
+</script>
 </body>
 </html>

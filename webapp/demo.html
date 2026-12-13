@@ -42,6 +42,13 @@
   .adnote { margin:0 0 1.25rem; padding:.8rem 1rem; border-left:3px solid var(--accent); background:var(--panel); border-radius:6px; }
   .after { margin:1rem 0 0; text-align:center; }
   .after p { margin:0 0 .7rem; }
+  .kmp { margin:1.2rem 0 0; padding:1rem 0 0; border-top:1px solid var(--border); }
+  .kmp label { font-weight:400; color:var(--muted); font-size:.92rem; margin:0 0 .45rem; }
+  .kmp-row { display:flex; gap:.5rem; }
+  .kmp-row input { flex:1; min-width:0; }
+  .kmp button { padding:.55rem 1rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .kmp .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .kmp-msg { margin:.45rem 0 0; font-size:.9rem; min-height:1.2em; }
   footer { margin-top:2rem; color:var(--muted); font-size:.85rem; }
 </style></head>
 <body><main>
@@ -79,6 +86,13 @@
     This demo covers about 270,000 verified public figures. The full sixdegrees graph maps 3.4 million people and
     organizations, with the evidence behind every link. With your own map, paths start from <b>you</b>.
     It's free during the beta: <a href="/request-access?from=demo">get your own map</a>.
+    <form class="kmp" id="kmp" novalidate>
+      <label for="kmp-email">Not ready to sign up? We'll email you the most surprising connections we find, now and then.</label>
+      <div class="kmp-row"><input id="kmp-email" type="email" name="email" placeholder="Your email" autocomplete="email" required>
+        <button type="submit">Keep me posted</button></div>
+      <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+      <p class="kmp-msg" role="status"></p>
+    </form>
   </div>
   <footer>Only verified public figures are named here. Anyone else on a path is shown as “a private individual”.
     Links come from public records; a link means the two appear together in a record, not that they know each other well.</footer>
@@ -187,11 +201,13 @@ async function run(auto) {
       if (i === 0) {
         const after = document.createElement("div"); after.className = "after panel";
         after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via(auto ? "example" : "result", auto ? "" : chosen.tgt).replace(/"/g, "&quot;") + '">Get your own map</a>'
-          + (auto ? '<p class="again"><a href="#src">Try two other names</a></p>' : '');
+          + (auto ? '<p class="again"><a href="#src">Try two other names</a></p>' : '')
+          + '<p class="again"><a href="#kmp" class="kmp-jump">Not ready? Keep me posted</a></p>';
         out.appendChild(after);
       }
     });
-    if (auto) { const a = out.querySelector(".again a"); if (a) a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("src").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("src").focus(); }); }
+    out.querySelectorAll(".kmp-jump").forEach(a => a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("kmp").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("kmp-email").focus(); }));
+    if (auto) { const a = out.querySelector(".again a:not(.kmp-jump)"); if (a) a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("src").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("src").focus(); }); }
     out.firstElementChild.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { showStatus("Network error. Please try again.", true); }
   finally { go.classList.remove("busy"); go.textContent = "Find the connection"; }
@@ -200,6 +216,20 @@ document.getElementById("go").addEventListener("click", () => run());
 document.querySelectorAll(".examples button").forEach((b) => b.addEventListener("click", () => {
   pickSrc(b.dataset.a); pickTgt(b.dataset.b); run();
 }));
+// "Keep me posted" (2026-12-13): a lighter ask than an account.
+document.getElementById("kmp").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = f.querySelector(".kmp-msg"), btn = f.querySelector("button"), email = f.email.value.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.textContent = "Please enter a valid email address."; return; }
+  btn.disabled = true; msg.textContent = "Sending…";
+  try {
+    const r = await fetch("/request-access/updates", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, website: f.website.value, source: "demo" + (refTag ? "-" + refTag : "") }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.success) { f.querySelector(".kmp-row").hidden = true; msg.textContent = d.message; }
+    else { msg.textContent = d.error || "Something went wrong. Please try again."; btn.disabled = false; }
+  } catch { msg.textContent = "Something went wrong. Please try again."; btn.disabled = false; }
+});
 // Show a finished path on arrival (ad visitors left without searching). ?noauto=1 turns it off.
 if (!params.has("noauto")) { const b = document.querySelector(".examples button"); pickSrc(b.dataset.a); pickTgt(b.dataset.b); run(true); }
 </script>
