@@ -15,8 +15,8 @@ def test_welcome_on_hooconnex(client):
     assert "__EDGES__" not in body and "__NODES__" not in body
     assert "million" in body
     assert 'href="/demo?ref=landing"' in body
-    assert 'href="/request-access?from=landing"' in body
-    assert 'href="/?signin=1"' in body          # sign-in link the redirect rule skips
+    assert 'href="/request-access?from=landing"' not in body  # 2026-12-14: no access request on the landing page
+    assert 'signin=1' not in body and 'puzzle' not in body  # 2026-12-14: no sign-in or puzzle links on the landing page
     assert "sixdegrees" not in body.lower()
 
 

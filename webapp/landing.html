@@ -6,7 +6,7 @@
 <title>hooconnex: see how you're connected to anyone</title>
 <meta name="description" content="hooconnex maps __EDGES__ documented connections among __NODES__ people and organizations from public records. Find the chain between any two people, or the best route through the people you know.">
 <meta property="og:title" content="hooconnex: who do you know who knows them?">
-<meta property="og:description" content="__EDGES__ documented connections among __NODES__ people and organizations, built from public records. Try the demo or request access.">
+<meta property="og:description" content="__EDGES__ documented connections among __NODES__ people and organizations, built from public records. Try the demo.">
 <meta property="og:url" content="https://hooconnex.com/welcome">
 <meta property="og:type" content="website">
 <style>
@@ -46,6 +46,8 @@
   .card .ic { font-size:1.4rem; display:block; margin-bottom:.4rem; }
   .sources { display:flex; flex-wrap:wrap; gap:.5rem; margin:0; padding:0; list-style:none; }
   .sources li { background:var(--chip); border:1px solid var(--border); border-radius:999px; padding:.3rem .8rem; font-size:.9rem; }
+  .src-cap { font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 .6rem; }
+  .hero .ctas { margin-top:1.6rem; }
   .who { margin:0; padding-left:1.2rem; color:var(--muted); }
   .who li { margin:.35rem 0; }
   .who strong { color:var(--text); }
@@ -73,33 +75,26 @@
   <header class="top">
     <a class="brand" href="/welcome">hoo<span>connex</span></a>
     <nav>
-      <a class="hide-sm" href="/demo?ref=landing">Demo</a>
-      <a class="hide-sm" href="/demo/puzzle?ref=landing">Daily puzzle</a>
-      <a class="hide-sm" href="/request-access?from=landing">Get your own map</a>
-      <a href="/?signin=1">Sign in</a>
+      <a href="/demo?ref=landing">Demo</a>
     </nav>
   </header>
 
   <div class="hero">
     <div>
-      <h1>Who do you know who knows them?</h1>
-      <p class="lead">hooconnex maps <strong>__EDGES__ documented connections</strong> among <strong>__NODES__ people and organizations</strong>, built from public records. Pick any two people and see the chain between them, or find the best route to someone through the people you already know.</p>
+      <h1>What is hooconnex today?</h1>
+      <p class="lead">hooconnex maps <strong>__EDGES__ documented connections</strong> among <strong>__NODES__ people and organizations</strong>, built from public records.</p>
+      <p class="src-cap">Where the connections come from</p>
+      <ul class="sources">
+        <li>Corporate boards and officers</li><li>Company filings</li><li>Political donations</li><li>Lobbying disclosures</li>
+        <li>Nonprofit filings</li><li>Court records</li><li>Schools and alumni</li><li>News coverage</li><li>Wikidata</li>
+      </ul>
+      <p class="fine">Refreshed every day. A link means two people appear together in a record, not that they know each other well.</p>
       <div class="ctas">
         <a class="btn primary" href="/demo?ref=landing">Try the demo</a>
-        <a class="btn" href="/request-access?from=landing">Get your own map</a>
       </div>
-      <p class="puzzle-link"><a href="/demo/puzzle?ref=landing">Play today's connection puzzle &rarr;</a></p>
-      <p class="fine">Free during the beta. Early users get in right away, with a sign-in link by email. Already approved? <a href="/?signin=1">Sign in</a>.</p>
-      <form class="kmp" data-where="landing-top" novalidate>
-        <label for="kmp-top">Not ready to sign up? We'll email you the most surprising connections we find, now and then.</label>
-        <div class="kmp-row"><input id="kmp-top" type="email" name="email" placeholder="Your email" autocomplete="email" required>
-          <button class="btn" type="submit">Keep me posted</button></div>
-        <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
-        <p class="kmp-msg" role="status"></p>
-      </form>
     </div>
     <div class="chain" aria-label="Example of a connection chain">
-      <p class="cap">An example route</p>
+      <p class="cap">An example map</p>
       <ol>
         <li class="n you">You</li>
         <li class="r">worked together at a law firm</li>
@@ -111,29 +106,6 @@
       </ol>
     </div>
   </div>
-
-  <section>
-    <h2>What you can do</h2>
-    <div class="grid3">
-      <div class="card"><span class="ic" aria-hidden="true">🔎</span><h3>Look up anyone in the record</h3>
-        <p>Search a CEO, judge, senator, donor or nonprofit board member and see their documented ties: boards, schools, business roles, campaigns and court cases.</p></div>
-      <div class="card"><span class="ic" aria-hidden="true">🧭</span><h3>Find the path between two people</h3>
-        <p>Enter two names and hooconnex finds the shortest chain of real connections between them. Every link shows the record it came from.</p></div>
-      <div class="card"><span class="ic" aria-hidden="true">📇</span><h3>"How do I reach…?"</h3>
-        <p>Check your contacts against the public record. Your address book is checked in your browser and never uploaded or stored, and you choose which matches to add. hooconnex then shows which of your contacts is closest to the person you want to meet, and who the next introduction would be.</p></div>
-      <div class="card"><span class="ic" aria-hidden="true">🌐</span><h3>Which worlds do you reach?</h3>
-        <p>See which parts of the network your contacts connect you to (business, nonprofits, law, entertainment, government) and who your bridge into each one is.</p></div>
-    </div>
-  </section>
-
-  <section>
-    <h2>Where the connections come from</h2>
-    <ul class="sources">
-      <li>Corporate boards and officers</li><li>Company filings</li><li>Political donations</li><li>Lobbying disclosures</li>
-      <li>Nonprofit filings</li><li>Court records</li><li>Schools and alumni</li><li>News coverage</li><li>Wikidata</li>
-    </ul>
-    <p class="fine">Refreshed every day. A link means two people appear together in a record, not that they know each other well.</p>
-  </section>
 
   <section>
     <h2>Who it's for</h2>
@@ -148,13 +120,12 @@
 
   <section class="closing">
     <h2>See it for yourself</h2>
-    <p>The demo lets anyone trace connections between well-known public figures, with no sign-up. For the full map and "How do I reach…?", request an invitation while spots last.</p>
+    <p>The demo lets anyone trace connections between well-known public figures, with no sign-up.</p>
     <div class="ctas">
       <a class="btn primary" href="/demo?ref=landing">Try the demo</a>
-      <a class="btn" href="/request-access?from=landing">Get your own map</a>
     </div>
     <form class="kmp" data-where="landing-bottom" novalidate>
-      <label for="kmp-bottom">Or just keep me posted: the most surprising connections we find, by email now and then.</label>
+      <label for="kmp-bottom">Keep me posted: the most surprising connections we find, by email now and then.</label>
       <div class="kmp-row"><input id="kmp-bottom" type="email" name="email" placeholder="Your email" autocomplete="email" required>
         <button class="btn" type="submit">Keep me posted</button></div>
       <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
@@ -162,7 +133,7 @@
     </form>
   </section>
 
-  <footer>hooconnex.com &bull; built from public records &bull; <a href="/?signin=1">Sign in</a></footer>
+  <footer>hooconnex.com &bull; built from public records</footer>
 </div>
 <script>
 (() => {

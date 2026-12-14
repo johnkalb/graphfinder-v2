@@ -86,6 +86,6 @@ def test_rate_limited_after_hourly_cap(client, tester_data_dir):
 
 def test_forms_on_landing_and_demo(client):
     landing = client.get("/welcome", headers={"host": "hooconnex.com"}).text
-    assert landing.count('class="kmp"') == 2 and "/request-access/updates" in landing
+    assert landing.count('class="kmp"') == 1 and "/request-access/updates" in landing
     demo = client.get("/demo", headers={"host": "hooconnex.com"}).text
     assert 'id="kmp"' in demo and "/request-access/updates" in demo
