@@ -34,6 +34,15 @@ CONFIG = {
     # Par range wanted for each weekday (Monday = 0); Sunday is a themed puzzle.
     "par_by_weekday": {0: (2, 3), 1: (3, 3), 2: (3, 4), 3: (4, 4), 4: (4, 5), 5: (5, 6), 6: (3, 5)},
     "pairs_to_try": 10,           # path searches per day before settling for the closest par
+    # Levels (2026-12-16): everyone starts by picking each link from a list of
+    # names; free search ("expert") opens once a player's points add up to this.
+    "choices": 10,                # names offered per link
+    # Only the next step of a checked route links (the rest don't), so every right pick is progress
+    # and a classic game can't wander into a dead end (2026-12-16: Iger -> Walt Disney -> Dana Walden did).
+    "choices_linked": 1,
+    "expert_unlock_points": 300,
+    "expert_bonus": 50,           # extra for solving in expert mode
+    "leaderboard_size": 10,
 }
 
 # Mixed fields, no politicians (Meta ad review, and nobody's side). Pairs not
@@ -72,7 +81,8 @@ OVERRIDES = {}
 
 # Never a step, a hint or a pick's backstory: a light daily game, not a scandal quiz.
 AVOID = {"jeffrey epstein", "ghislaine maxwell", "harvey weinstein", "scott rudin", "benjamin netanyahu",
-         "andrew cuomo", "robert f kennedy jr", "michael bloomberg", "penny pritzker", "steve ricchetti"}
+         "andrew cuomo", "robert f kennedy jr", "michael bloomberg", "penny pritzker", "steve ricchetti",
+         "narendra modi"}
 
 _PERIOD = re.compile(r"\s*\((?:in|classes of) [^)]*\)\s*$")
 _YEARS = re.compile(r"\((?:in|classes of) ([^)]*)\)\s*$")
@@ -179,7 +189,8 @@ def build(day, a_label, b_label, path, theme_name=None):
 def public_view(puz):
     """What the page gets before playing: the ends and the par, no answer."""
     out = {k: puz[k] for k in ("day", "number", "a", "b", "a_node", "b_node", "par", "theme")}
-    out["config"] = {k: CONFIG[k] for k in ("points", "max_hints", "max_wrong", "max_chain")}
+    out["config"] = {k: CONFIG[k] for k in ("points", "max_hints", "max_wrong", "max_chain", "choices",
+                                            "expert_unlock_points", "expert_bonus")}
     return out
 
 
@@ -198,14 +209,47 @@ def answer_position(puz, node):
     return None
 
 
-def score(solved, links, par, hints, wrong):
-    """Points for one game: spec table (solve +100, ±per step vs par, hints, wrong picks); never below 0."""
+def score(solved, links, par, hints, wrong, expert=False):
+    """Points for one game: spec table (solve +100, ±per step vs par, hints,
+    wrong picks), plus the expert bonus for a solve in free-search mode; never below 0."""
     p = CONFIG["points"]
     total = hints * p["hint"] + wrong * p["wrong"]
     if solved:
-        total += p["solve"]
+        total += p["solve"] + (CONFIG["expert_bonus"] if expert else 0)
         total += (par - links) * p["under_par"] if links < par else (links - par) * p["over_par"]
     return max(0, total)
+
+
+def board_name(name):
+    """How a player appears on the public leaderboard: first name and last
+    initial ("John K."), never the email."""
+    parts = [p for p in re.split(r"\s+", (name or "").strip()) if p]
+    if not parts:
+        return "A player"
+    return parts[0] + (f" {parts[-1][0].upper()}." if len(parts) > 1 else "")
+
+
+def pick_choices(rng, correct, linked, unlinked, n=None, max_linked=None):
+    """The names offered for one link: every correct step (it moves toward the
+    end), a few other real links, and names that don't link, shuffled.
+    Each item is a dict with a "name" key; duplicates by name are dropped."""
+    n = n or CONFIG["choices"]
+    max_linked = max(max_linked or CONFIG["choices_linked"], len(correct))
+    out, seen = [], set()
+
+    def add(items, limit):
+        for it in items:
+            if len(out) >= limit:
+                return
+            if it["name"] not in seen:
+                seen.add(it["name"])
+                out.append(it)
+
+    add(correct, n)
+    add(linked, max_linked)
+    add(unlinked, n)
+    rng.shuffle(out)
+    return out
 
 
 # Hint 2: what kind of person or organization comes next, from its name.

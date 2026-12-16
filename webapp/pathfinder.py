@@ -4543,19 +4543,55 @@ def _puzzle_political(node):
     return any(int(_igraph_cats_mask[e]) & _political_bits for e in _igraph_graph.incident(i))
 
 
-def _puzzle_path(a, b):
+def _puzzle_path(a, b, exclude=None, k=3):
     if _path_process_pool is not None:
         try:
-            return _path_process_pool.submit(_find_path_dispatch, a, b, 6, 3, False).result(timeout=90)
+            return _path_process_pool.submit(_find_path_dispatch, a, b, 6, k, False, None, None,
+                                             exclude).result(timeout=90)
         except Exception:
             logger.exception("puzzle: path pool failed -- computing inline")
-    return _find_path_dispatch(a, b)
+    return _find_path_dispatch(a, b, 6, k, False, exclude=exclude)
 
 
-def _puzzle_paths(a, b):
-    """Collapsed public-safe paths a -> b (org periods folded, private people redacted)."""
-    res = _drop_removed_link_paths(_puzzle_path(a, b))
+def _puzzle_paths(a, b, exclude=None, k=3):
+    """Collapsed public-safe paths a -> b (org periods folded, private people
+    redacted), never through the names in exclude."""
+    res = _drop_removed_link_paths(_puzzle_path(a, b, exclude, k))
     return [_puzzle.collapse(p["path"]) for p in _demo_redact_paths(res.get("paths") or [], _load_demo_verified())]
+
+
+_PUZZLE_NO_REPEAT_DAYS = 60
+
+
+def _puzzle_days_used(day):
+    """(this day's recorded pair or None, pairs recorded for nearby days):
+    a pair isn't used again within _PUZZLE_NO_REPEAT_DAYS either side."""
+    try:
+        conn = db.connect(_ml_db())
+        try:
+            rows = conn.execute("SELECT day, a, b FROM puzzle_days WHERE day >= ? AND day <= ?",
+                                ((day - timedelta(days=_PUZZLE_NO_REPEAT_DAYS)).isoformat(),
+                                 (day + timedelta(days=_PUZZLE_NO_REPEAT_DAYS)).isoformat())).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("puzzle: reading used pairs failed")
+        return None, set()
+    mine = next(((r["a"], r["b"]) for r in rows if r["day"] == day.isoformat()), None)
+    return mine, {(r["a"], r["b"]) for r in rows if r["day"] != day.isoformat()}
+
+
+def _puzzle_day_record(day, a, b):
+    try:
+        conn = db.connect(_ml_db())
+        try:
+            conn.execute("INSERT INTO puzzle_days (day, a, b) VALUES (?, ?, ?) ON CONFLICT (day) DO UPDATE "
+                         "SET a = excluded.a, b = excluded.b", (day.isoformat(), a, b))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("puzzle: recording the day's pair failed")
 
 
 def _puzzle_for(day):
@@ -4570,7 +4606,11 @@ def _puzzle_for(day):
         theme_name, _ = _puzzle.theme(day)
         best = None                    # (distance from the par range, puzzle)
         tried = 0
-        for a, b in _puzzle.pair_order(day):
+        mine, recent = _puzzle_days_used(day)
+        order = [p for p in _puzzle.pair_order(day) if p != mine]
+        # recently used pairs go last: tried only if too few fresh ones (a short Sunday theme list)
+        order = ([mine] if mine else []) + [p for p in order if p not in recent] + [p for p in order if p in recent]
+        for a, b in order:
             if a.lower() not in verified or b.lower() not in verified:
                 continue
             if tried >= _puzzle.CONFIG["pairs_to_try"]:
@@ -4590,6 +4630,8 @@ def _puzzle_for(day):
         puz = best[1] if best else None
         if puz is None:
             logger.warning("puzzle: no playable pair for %s", day)
+        else:
+            _puzzle_day_record(day, puz["a"], puz["b"])
         _puzzle_cache[day] = puz
         for old in [d for d in _puzzle_cache if d < _puzzle.today() - timedelta(days=2)]:
             del _puzzle_cache[old]
@@ -4639,9 +4681,67 @@ def _puzzle_pickable(node):
     return node.lower() in _load_demo_verified() or not _looks_like_person(node)
 
 
+# Links players proved today with a source (link_check approved them): they
+# count in the puzzle at once, before the nightly rebuild puts them in the
+# graph. Rebuilt from user_links when the graph reloads (2026-12-16).
+_USER_REL_CATEGORY = {"FAMILY": "FAMILY", "FRIEND": "FRIEND", "CO_DIRECTOR": "CO_DIRECTOR",
+                      "BOARD_MEMBER_OF": "CO_DIRECTOR", "CO_EXECUTIVE": "CO_EXECUTIVE", "EMPLOYED_BY": "EMPLOYMENT",
+                      "COLLEAGUE": "WEAK_SOCIAL", "EDUCATED_AT": "EDUCATION", "CLASSMATE": "WEAK_SOCIAL",
+                      "INVESTOR": "FINANCIAL", "MEMBER_OF": "MEMBERSHIP", "ADVISOR": "ADVISORY",
+                      "MET_WITH": "TRAVEL_MET", "ASSOCIATED_WITH": "MEMBERSHIP"}
+_puzzle_proved = (None, {})          # (graph, {frozenset({a, b}): link})
+_puzzle_proved_lock = threading.Lock()
+
+
+def _puzzle_proved_link(subject, obj, relation, evidence):
+    cat = _USER_REL_CATEGORY.get(relation, "OTHER")
+    return {"relation": cat, "cats": [cat], "years": "", "u": subject, "v": obj, "evidence": evidence}
+
+
+def _puzzle_proved_links():
+    """{frozenset({a, b}): link} of recently proved links not yet in the loaded graph."""
+    global _puzzle_proved
+    with _puzzle_proved_lock:
+        if _puzzle_proved[0] is _igraph_graph:
+            return _puzzle_proved[1]
+        links = {}
+        try:
+            since = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+            conn = db.connect(_ml_db())
+            try:
+                rows = conn.execute("SELECT subject, object, predicate, evidence FROM user_links WHERE approved_at >= ? "
+                                    "AND service_item_id IS NOT NULL", (since,)).fetchall()
+            finally:
+                conn.close()
+            for r in rows:
+                try:
+                    ev = (json.loads(r["evidence"] or "[]") or [{}])[0]
+                except ValueError:
+                    ev = {}
+                links[frozenset((r["subject"], r["object"]))] = _puzzle_proved_link(
+                    r["subject"], r["object"], r["predicate"], ev)
+        except Exception:
+            logger.exception("puzzle: loading proved links failed")
+        _puzzle_proved = (_igraph_graph, links)
+        return links
+
+
+def _puzzle_add_proved(subject, obj, relation, evidence):
+    links = _puzzle_proved_links()
+    with _puzzle_proved_lock:
+        links[frozenset((subject, obj))] = _puzzle_proved_link(subject, obj, relation, evidence)
+
+
 def _puzzle_link(a, b):
-    """The strongest graph link between a and b (org periods count as the org):
-    {relation, cats, years, u, v} or None."""
+    """The strongest graph link between a and b (org periods count as the org),
+    else a link a player proved today: {relation, cats, years, u, v} or None."""
+    link = _puzzle_graph_link(a, b)
+    if link is None and a and b:
+        link = _puzzle_proved_links().get(frozenset((a, b)))
+    return link
+
+
+def _puzzle_graph_link(a, b):
     fa, fb = _puzzle_family(a), _puzzle_family(b)
     if not fa or not fb:
         return None
@@ -4684,6 +4784,10 @@ _PUZZLE_REL_WHY = {
 def _puzzle_backstory(link):
     """Where a link comes from: the first evidence record with a snippet or
     source, else what the link type means."""
+    if link.get("evidence"):                     # proved by a player today
+        e = link["evidence"]
+        return {"source": e.get("source") or "", "snippet": (e.get("snippet") or "")[:400], "url": e.get("url") or "",
+                "added_by_player": True}
     ev = _load_evidence()
     lu, lv = _get_label(link["u"]).lower(), _get_label(link["v"]).lower()
     for rel in [link["relation"]] + [c for c in link["cats"] if c != link["relation"]]:
@@ -4701,18 +4805,161 @@ def _puzzle_rel_order(link):
     return sorted(link["cats"], key=lambda c: -_CATEGORY_PROB.get(c, 0.0))
 
 
-def _puzzle_next_step(puz, node):
+def _puzzle_next_step(puz, node, avoid=()):
     """The next step toward the end from node: along the known chain if node
-    is on it, else the first nameable step of a fresh path search. None when
-    there's no public route from here."""
+    is on it, else the first nameable step of a fresh path search. Steps in
+    avoid (names already in the player's chain) don't count: going back isn't
+    progress. None when there's no public route from here."""
+    names = [a for a in avoid if a and a != node]
+    avoid = {_puzzle.same_key(_puzzle.base_node(a)) for a in [node, *names]}
+    fresh = lambda nm: _puzzle.same_key(_puzzle.base_node(nm or "")) not in avoid
     pos = _puzzle.answer_position(puz, node)
-    if pos is not None and pos + 1 < len(puz["answer"]):
+    if pos is not None and pos + 1 < len(puz["answer"]) and fresh(puz["answer"][pos + 1]["node"]):
         s = puz["answer"][pos + 1]
         return {"node": s["node"], "label": s["label"], "relation": puz["answer"][pos].get("relation")}
-    for path in _puzzle_paths(node, puz["b_node"]):
-        if len(path) >= 2 and not path[1]["private"] and path[1]["node"] and not _puzzle_political(path[1]["node"]):
+    # a fresh search that doesn't go back through the chain (the most recent picks if it's long); more
+    # routes than usual, since a route whose first step is a private person can't be offered
+    for path in _puzzle_paths(node, puz["b_node"], exclude=names[-MAX_EXCLUDE:] or None, k=6):
+        if len(path) >= 2 and not path[1]["private"] and path[1]["node"] and fresh(path[1]["node"]) \
+                and not _puzzle_political(path[1]["node"]):
             return {"node": path[1]["node"], "label": path[1]["label"], "relation": path[0].get("relation")}
     return None
+
+
+# --- Pick-from-a-list level (2026-12-16) ---------------------------------------
+# New players pick each link from ~10 names instead of searching: the next step
+# toward the end, a couple of other real links, and well-known names that don't
+# link (neighbours of the right answer, so they look plausible).
+_puzzle_famous_cache = (None, [])
+
+
+def _puzzle_famous():
+    """Verified public figures in the graph, best connected first: filler choices."""
+    global _puzzle_famous_cache
+    g = _igraph_graph
+    if g is None:
+        return []
+    if _puzzle_famous_cache[0] is not g:
+        verified = _load_demo_verified()
+        ranked = sorted(((g.degree(i), nm) for nm, i in _igraph_name_to_idx.items() if nm.lower() in verified),
+                        reverse=True)
+        _puzzle_famous_cache = (g, [nm for _d, nm in ranked[:1000]])
+    return _puzzle_famous_cache[1]
+
+
+def _puzzle_neighbors(node):
+    """Names linked to node (org periods folded into their org)."""
+    out = set()
+    for i in _puzzle_family(node):
+        for j in _igraph_graph.neighbors(i):
+            out.add(_puzzle.base_node(_igraph_nodes[j]))
+    return out
+
+
+def _puzzle_household():
+    """Household names: everyone in the hand-picked puzzle pairs and themes."""
+    out = set()
+    for a, b in list(_puzzle.PAIRS) + [p for _t, ps in _puzzle.THEMES for p in ps]:
+        out |= {a, b}
+    return out
+
+
+_puzzle_household_cache = (None, [])
+
+
+def _puzzle_household_nodes():
+    """Graph nodes of the household names, sorted (resolved once per graph)."""
+    global _puzzle_household_cache
+    if _puzzle_household_cache[0] is not _igraph_graph:
+        nodes = {_puzzle_node(h) for h in _puzzle_household()}
+        _puzzle_household_cache = (_igraph_graph, sorted(n for n in nodes if n))
+    return _puzzle_household_cache[1]
+
+
+def _puzzle_rank(names, rng, verified, limit=40):
+    """Up to limit names, best known first: household names, then
+    organizations, then other verified people, each by number of links (a
+    well-connected person is often a prolific filer nobody has heard of). A
+    seeded sample keeps hubs with huge neighbourhoods cheap."""
+    names = sorted(names)
+    if len(names) > 600:
+        names = rng.sample(names, 600)
+    household = {n.lower() for n in _puzzle_household()}
+
+    def known(nm):
+        i = _igraph_name_to_idx.get(nm)
+        low = nm.lower()
+        return (low in household, low not in verified, _igraph_graph.degree(i) if i is not None else 0)
+    return sorted(names, key=known, reverse=True)[:limit]
+
+
+def _puzzle_choices(puz, node, chain=()):
+    """The names offered for the link after node: {"choices": [...], "stuck": bool}.
+    chain is the player's chain so far: never offered, and the right answer
+    must move on from it. Same list for the same day, node and chain (cached, seeded)."""
+    import random as _random
+    if node == puz["b_node"]:
+        return {"choices": [], "stuck": False, "done": True}      # the end: nothing left to pick
+    cache = puz.setdefault("_choices", {})
+    key = (node, tuple(sorted(chain)))
+    if key in cache:
+        return cache[key]
+    verified = _load_demo_verified()
+    rng = _random.Random(f"{puz['day']}|{node}")
+    near = _puzzle_neighbors(node)
+    skip = {node, puz["a_node"]} | set(chain) | {_puzzle.base_node(c) for c in chain}
+
+    def option(nm, right=False):
+        if not nm or nm in skip:
+            return None
+        if nm != puz["b_node"] and (not _puzzle_pickable(nm) or _puzzle_political(nm)):
+            return None
+        raw = _get_label(nm) or nm
+        if raw.isupper() and not right and nm != puz["b_node"]:
+            return None             # raw filing names only when they're the right answer
+        return {"name": nm, "label": _puzzle.clean(raw), "person": nm.lower() in verified}
+
+    def options(names, want, right=False):
+        out = []
+        for nm in names:
+            o = option(nm, right)
+            if o:
+                out.append(o)
+                if len(out) >= want:
+                    break
+        return out
+
+    correct = []
+    if puz["b_node"] in near:
+        correct = options([puz["b_node"]], 1, right=True)
+    else:
+        nxt = _puzzle_next_step(puz, node, avoid=[puz["a_node"], *chain])
+        if nxt:
+            correct = options([_puzzle.base_node(nxt["node"])], 1, right=True)
+    taken = {o["name"] for o in correct}
+    want_linked = _puzzle.CONFIG["choices_linked"] - len(correct)
+    linked = options(_puzzle_rank(near - taken - skip, rng, verified), want_linked) if want_linked > 0 else []
+    # Plausible wrong answers: well-known names next to the right answer that don't link here. Never the
+    # end or anything linked to it: those look like the obvious answer ("Apple" on the way to Tim Cook).
+    around = set()
+    for o in correct:
+        around |= _puzzle_neighbors(o["name"])
+    not_wrong = near | taken | {puz["b_node"]} | _puzzle_neighbors(puz["b_node"])
+    # Wrong answers: a few names from around the right one, the rest household names.
+    pool = _puzzle_rank(around - not_wrong, rng, verified, limit=12)
+    rng.shuffle(pool)
+    unlinked = options(pool, 4)
+    household = [nm for nm in _puzzle_household_nodes() if nm not in not_wrong]
+    rng.shuffle(household)
+    unlinked += options(household, _puzzle.CONFIG["choices"])
+    if len(unlinked) < _puzzle.CONFIG["choices"]:
+        famous = [nm for nm in _puzzle_famous()[:300] if nm not in not_wrong]
+        unlinked += options(rng.sample(famous, min(len(famous), 40)), _puzzle.CONFIG["choices"])
+    out = {"choices": _puzzle.pick_choices(rng, correct, linked, unlinked), "stuck": not correct}
+    if len(cache) > 5000:
+        cache.clear()
+    cache[key] = out
+    return out
 
 
 async def _puzzle_get(day):
@@ -4814,7 +5061,8 @@ async def puzzle_step(request: Request, day: str = Query(..., max_length=10),
 
 @app.get("/api/demo/puzzle/hint")
 async def puzzle_hint(request: Request, day: str = Query(..., max_length=10),
-                      frm: str = Query(..., alias="from", max_length=300), level: int = Query(..., ge=1, le=3)):
+                      frm: str = Query(..., alias="from", max_length=300), level: int = Query(..., ge=1, le=3),
+                      chain: str = Query("", max_length=4000)):
     """Hint for the next link from the end of the player's chain: 1 the kind
     of link, 2 the kind of person or organization, 3 the name."""
     if _demo_rate_limited(request, "path"):
@@ -4825,7 +5073,8 @@ async def puzzle_hint(request: Request, day: str = Query(..., max_length=10),
     a = _puzzle_node(frm)
     if not a or not (a == puz["a_node"] or _puzzle_pickable(a)):
         return JSONResponse(status_code=400, content={"error": "bad_from"})
-    nxt = await asyncio.get_event_loop().run_in_executor(None, _puzzle_next_step, puz, a)
+    picks = [puz["a_node"]] + [c for c in chain.split("|") if c][:_puzzle.CONFIG["max_chain"]]
+    nxt = await asyncio.get_event_loop().run_in_executor(None, _puzzle_next_step, puz, a, picks)
     if not nxt:
         return {"level": level, "kind": "stuck", "text": "There's no public route from here. Try undoing a link or two."}
     if level == 1:
@@ -4834,6 +5083,24 @@ async def puzzle_hint(request: Request, day: str = Query(..., max_length=10),
         person = (nxt["node"] or "").lower() in _load_demo_verified()
         return {"level": 2, "kind": "sector", "text": _puzzle.sector(nxt["label"], person)}
     return {"level": 3, "kind": "name", "text": nxt["label"]}
+
+
+@app.get("/api/demo/puzzle/choices")
+async def puzzle_choices(request: Request, day: str = Query(..., max_length=10),
+                         frm: str = Query(..., alias="from", max_length=300),
+                         chain: str = Query("", max_length=4000)):
+    """The names to pick the next link from (the starting level). chain: the
+    player's picks so far, "|"-separated."""
+    if _demo_rate_limited(request, "path"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    puz, err = await _puzzle_get(day)
+    if err:
+        return err
+    a = _puzzle_node(frm)
+    if not a or not (a == puz["a_node"] or _puzzle_pickable(a)):
+        return JSONResponse(status_code=400, content={"error": "bad_from"})
+    picks = [c for c in chain.split("|") if c][:_puzzle.CONFIG["max_chain"]]
+    return await asyncio.get_event_loop().run_in_executor(None, _puzzle_choices, puz, a, tuple(picks))
 
 
 @app.get("/api/demo/puzzle/answer")
@@ -4854,8 +5121,212 @@ async def puzzle_done(request: Request, day: str = Query(..., max_length=10), so
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
     _log_anonymous_event(getattr(request.state, "session_id", ""), "puzzle_done",
                          {"day": day, "solved": solved, "links": links, "par": par, "hints": hints,
-                          "wrong": wrong, "points": points, "ref": (request.query_params.get("ref") or "")[:40]})
+                          "wrong": wrong, "points": points, "ref": (request.query_params.get("ref") or "")[:40],
+                          "mode": (request.query_params.get("mode") or "")[:10]})
     return {"ok": True}
+
+
+# --- Leaderboard (2026-12-16) ----------------------------------------------------
+# The board is public (under /api/demo/); posting a score needs a signed-in
+# player, so /api/puzzle/* sits behind Cloudflare Access. The public page asks
+# /api/puzzle/me whether the visitor is signed in (a logged-out fetch is
+# redirected to the Access login, which the page reads as "not signed in").
+class PuzzleScoreReq(BaseModel):
+    day: str = Field(..., max_length=10)
+    chain: list[str] = Field(default_factory=list, max_length=20)
+    hints: int = Field(0, ge=0, le=10)
+    wrong: int = Field(0, ge=0, le=20)
+    mode: str = Field("classic", max_length=10)
+
+
+@app.get("/api/puzzle/me")
+async def puzzle_me(request: Request):
+    email = _request_user_email(request)
+    if not email:
+        return JSONResponse(status_code=401, content={"signed_in": False})
+    return {"signed_in": True, "name": _puzzle.board_name(_display_name_for_email(email))}
+
+
+def _puzzle_check_chain(puz, chain):
+    """(solved, links) if every link of the player's chain is in the graph, else None."""
+    prev = puz["a_node"]
+    for nm in chain:
+        node = _puzzle_node(nm)
+        if not node or not (node == puz["b_node"] or _puzzle_pickable(node)) or not _puzzle_link(prev, node):
+            return None
+        prev = node
+    return prev == puz["b_node"], len(chain)
+
+
+@app.post("/api/puzzle/score")
+async def puzzle_score(request: Request, req: PuzzleScoreReq):
+    """A signed-in player's finished game. Only the first one each day counts;
+    the server checks the chain and works out the points itself."""
+    email = _request_user_email(request)
+    if not email:
+        return JSONResponse(status_code=401, content={"error": "sign_in_required"})
+    puz, err = await _puzzle_get(req.day)
+    if err:
+        return err
+    C = _puzzle.CONFIG
+    if len(req.chain) > C["max_chain"] or req.hints > C["max_hints"] or req.wrong > C["max_wrong"]:
+        return JSONResponse(status_code=400, content={"error": "bad_game"})
+    checked = await asyncio.get_event_loop().run_in_executor(None, _puzzle_check_chain, puz, req.chain)
+    if checked is None:
+        return JSONResponse(status_code=400, content={"error": "bad_chain"})
+    solved, links = checked
+    mode = "expert" if req.mode == "expert" else "classic"
+    points = _puzzle.score(solved, links, puz["par"], req.hints, req.wrong, expert=mode == "expert")
+    conn = db.connect(_ml_db())
+    try:
+        cur = conn.execute("INSERT INTO puzzle_scores (email, day, points, solved, links, par, hints, wrong, mode, at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (email, day) DO NOTHING",
+                           (email, puz["day"], points, int(solved), links, puz["par"], req.hints, req.wrong, mode,
+                            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")))
+        conn.commit()
+        recorded = (cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+    return {"ok": True, "points": points, "recorded": recorded}
+
+
+# --- "Know better?" suggestions, checked on the spot (2026-12-16) ---------------
+# A signed-in player who misses a link can give a source. link_check reads it:
+# a clear yes becomes a user link (in the map after the nightly rebuild), a
+# clear no is explained, and only unsure cases reach the admin queue.
+try:
+    import link_check as _link_check
+except ImportError:
+    from webapp import link_check as _link_check
+from urllib.parse import urlparse as _urlparse
+
+_PUZZLE_SUGGEST_PER_DAY = 20
+
+
+class PuzzleSuggestReq(BaseModel):
+    a: str = Field(..., min_length=2, max_length=300)
+    b: str = Field(..., min_length=2, max_length=300)
+    kind: str = Field("other", max_length=60)
+    source_name: str = Field("", max_length=100)
+    source_url: str = Field(..., min_length=8, max_length=2000)
+    snippet: str = Field(..., min_length=5, max_length=1000)
+    day: str = Field("", max_length=10)       # the player's puzzle, so a proved pick can join their chain
+
+
+def _link_check_client():
+    import anthropic
+    return anthropic.Anthropic(api_key=mentioned_with_fallback._get_anthropic_key(), timeout=60, max_retries=2)
+
+
+@app.post("/api/puzzle/suggest")
+async def puzzle_suggest(request: Request, req: PuzzleSuggestReq):
+    email = _request_user_email(request)
+    if not email:
+        return JSONResponse(status_code=401, content={"error": "sign_in_required"})
+    a, b = _puzzle_node(req.a), _puzzle_node(req.b)
+    if not a or not b or a == b or not all(_puzzle_pickable(n) or n.lower() in _load_demo_verified() for n in (a, b)):
+        return JSONResponse(status_code=400, content={"error": "bad_names"})
+    verified = _load_demo_verified()
+    a_person, b_person = a.lower() in verified, b.lower() in verified
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = db.connect(_ml_db())
+    try:
+        n = conn.execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'suggestion' AND submitter_email = ? "
+                         "AND created_at >= ?", (email, since)).fetchone()["n"]
+    finally:
+        conn.close()
+    if n >= _PUZZLE_SUGGEST_PER_DAY:
+        return JSONResponse(status_code=429, content={"error": "too_many_today"})
+    a_label, b_label = _puzzle.clean(_get_label(a)), _puzzle.clean(_get_label(b))
+
+    def run_check():
+        return _link_check.check(req.source_url.strip(), a_label, b_label, req.kind, req.snippet,
+                                 a_person, b_person, client=_link_check_client())
+    res = await asyncio.get_event_loop().run_in_executor(None, run_check)
+    status = {"approved": "approved", "rejected": "rejected"}.get(res["status"], "new")
+    now_str = datetime.now(timezone.utc).isoformat()
+    org = not (a_person and b_person)
+    claimed = {"worked together": "EMPLOYED_BY" if org else "COLLEAGUE", "served on the same board":
+               "BOARD_MEMBER_OF" if org else "CO_DIRECTOR", "family": "FAMILY", "friends or partners": "FRIEND",
+               "studied together": "EDUCATED_AT" if org else "CLASSMATE"}.get(req.kind, "ASSOCIATED_WITH")
+    meta = {"subject": a_label, "predicate": res["relation"] or claimed, "object": b_label,
+            "source_name": req.source_name.strip() or _urlparse(req.source_url).hostname or "",
+            "source_url": req.source_url.strip(), "snippet": req.snippet.strip(), "origin": "puzzle",
+            "auto_check": {"status": res["status"], "reason": res["reason"], "quote": res["quote"],
+                           "detail": res["detail"]}}
+    title = ("Suggestion (puzzle, needs a look): " if status == "new" else "Suggestion (puzzle, auto-checked): ") + \
+        f"{a_label} – {b_label}"
+    conn = db.connect(_ml_db())
+    try:
+        cur = conn.cursor()
+        cur.execute("INSERT INTO service_items (item_type, status, priority, subject, body, submitter_email, metadata, "
+                    "reviewed_by, reviewed_at, resolution_note) VALUES ('suggestion', ?, 'normal', ?, ?, ?, ?, ?, ?, ?)",
+                    (status, title, req.snippet.strip(), email, json.dumps(meta),
+                     None if status == "new" else "auto-check", None if status == "new" else now_str,
+                     f"auto-check: {res['status']} -- {res['reason']}"))
+        conn.commit()
+        row = conn.execute("SELECT id FROM service_items WHERE submitter_email = ? AND subject = ? ORDER BY id DESC LIMIT 1",
+                           (email, title)).fetchone()      # works on SQLite and Postgres alike
+        item_id = row["id"] if row else None
+        if status == "approved":
+            # Person first when there is one (user_links' subject is the person side).
+            s, o, s_person, o_person = (a, b, a_person, b_person) if a_person or not b_person else (b, a, b_person, a_person)
+            evidence = {"source": meta["source_name"], "url": meta["source_url"],
+                        "snippet": res["quote"] or req.snippet.strip()}
+            conn.execute("INSERT INTO user_links (service_item_id, subject, subject_type, object, object_type, predicate, "
+                         "submitter_email, evidence, approved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (item_id, s, "PERSON" if s_person else "ORG", o, "PERSON" if o_person else "ORG",
+                          res["relation"], email, json.dumps([evidence]), now_str))
+            conn.commit()
+            _puzzle_add_proved(s, o, res["relation"], evidence)     # counts in the puzzle now, for everyone
+    finally:
+        conn.close()
+    step = None
+    if status == "approved":
+        # The proved pick joins the player's chain like any linked pick.
+        link = _puzzle_link(a, b)
+        puz = (await _puzzle_get(req.day))[0] if req.day else None
+        if link:
+            step = {"ok": True, "node": b, "label": b_label, "relation": link["relation"],
+                    "relations": _puzzle_rel_order(link)[:3], "years": link["years"],
+                    "backstory": _puzzle_backstory(link), "done": bool(puz) and b == puz["b_node"]}
+    if status == "new":
+        try:
+            _notify_operator_of_new_submission("suggestion", f"{a_label} – {b_label} (puzzle; auto-check unsure)",
+                                               f"{res['reason']}\n{req.source_url.strip()}", email)
+        except Exception:
+            logger.exception("puzzle suggest: operator alert failed")
+    _log_anonymous_event("", "puzzle_suggest", {"status": res["status"], "detail": (res["detail"] or "")[:80]})
+    return {"status": res["status"], "reason": res["reason"], "relation": res["relation"],
+            "relation_text": _link_check.RELATIONS.get(res["relation"] or "", ""), "step": step}
+
+
+@app.get("/api/demo/puzzle/leaderboard")
+async def puzzle_leaderboard(request: Request, day: str = Query("", max_length=10)):
+    """Today's best scores and the all-time totals: first name and last initial only."""
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    day = day or _puzzle.today().isoformat()
+    n = _puzzle.CONFIG["leaderboard_size"]
+    conn = db.connect(_ml_db())
+    try:
+        today = conn.execute("SELECT email, points, links, par, mode FROM puzzle_scores WHERE day = ? AND solved = 1 "
+                             "ORDER BY points DESC, links ASC, at ASC LIMIT ?", (day, n)).fetchall()
+        alltime = conn.execute("SELECT email, SUM(points) AS points, COUNT(*) AS games FROM puzzle_scores "
+                               "GROUP BY email ORDER BY SUM(points) DESC, COUNT(*) DESC LIMIT ?", (n,)).fetchall()
+    finally:
+        conn.close()
+    names = {}
+
+    def who(email):
+        if email not in names:
+            names[email] = _puzzle.board_name(_display_name_for_email(email))
+        return names[email]
+    return {"day": day,
+            "today": [{"name": who(r["email"]), "points": r["points"], "links": r["links"], "par": r["par"],
+                       "mode": r["mode"]} for r in today],
+            "all_time": [{"name": who(r["email"]), "points": int(r["points"] or 0), "games": r["games"]}
+                         for r in alltime]}
 
 
 @app.get("/api/admin/puzzle/preview")

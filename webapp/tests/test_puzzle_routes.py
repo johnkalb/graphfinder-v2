@@ -64,6 +64,7 @@ def env(monkeypatch):
 def test_page_is_public(client):
     r = client.get("/demo/puzzle")
     assert r.status_code == 200 and "Daily connection puzzle" in r.text and "/api/demo/puzzle/step" in r.text
+    assert "/api/puzzle/suggest" in r.text and "from=puzzle-link" in r.text     # "know better?" after a missed link
 
 
 def test_today_shows_ends_and_par_not_the_answer(client):
@@ -136,6 +137,120 @@ def test_no_record_explains_the_link_type_and_search_hides_raw_filing_names(clie
     assert red[0]["path"][0]["label"] == "A private individual" and red[0]["path"][1]["label"] == RHF_ERA
     monkeypatch.setattr(pf, "_find_entry", lambda q: [{"canonical": "DREAMWELL, LTD."}])
     assert [x["label"] for x in client.get("/api/demo/puzzle/search", params={"q": "dreamwell"}).json()] == ["Dreamwell, Ltd."]
+
+
+def test_choices_offer_the_next_step_and_names_that_dont_link(client):
+    day = client.get("/api/demo/puzzle").json()["day"]
+
+    def choices(frm):
+        return client.get("/api/demo/puzzle/choices", params={"day": day, "from": frm}).json()
+    d = choices("Serena Williams")
+    names = {c["name"] for c in d["choices"]}
+    # the next step, plus names around it that don't link; never the private person, the end, or
+    # anything linked to the end (Overdeck, Amazon: they'd look like the obvious answer)
+    assert d["stuck"] is False and names == {"Alexis Ohanian", "Robin Hood Foundation"}
+    assert choices("Serena Williams") == d                            # same list on reload
+    # going back isn't progress: with the next step already in the chain, there's no right answer here
+    pf._puzzle_cache.clear()
+    day = client.get("/api/demo/puzzle").json()["day"]
+    back = client.get("/api/demo/puzzle/choices", params={"day": day, "from": "Alexis Ohanian",
+                                                          "chain": "Robin Hood Foundation|Alexis Ohanian"}).json()
+    assert back["stuck"] is True and "Robin Hood Foundation" not in {c["name"] for c in back["choices"]}
+    fwd = client.get("/api/demo/puzzle/choices", params={"day": day, "from": "Alexis Ohanian", "chain": "Alexis Ohanian"}).json()
+    assert fwd["stuck"] is False and "Robin Hood Foundation" in {c["name"] for c in fwd["choices"]}
+    assert "Jeff Bezos" in {c["name"] for c in choices("John Overdeck")["choices"]}   # the end, once it links
+    assert choices("Jeff Bezos") == {"choices": [], "stuck": False, "done": True}      # at the end: not "stuck"
+    assert client.get("/api/demo/puzzle/choices", params={"day": day, "from": "Pat Q Private"}).status_code == 400
+
+
+def test_pick_choices_keeps_correct_caps_real_links_and_fills_with_wrong_ones():
+    import random
+    P = pf._puzzle
+    mk = lambda *ns: [{"name": n} for n in ns]
+    out = P.pick_choices(random.Random(1), mk("right"), mk("l1", "l2", "l3", "l4"), mk(*"abcdefghijkl"), n=10, max_linked=3)
+    names = [o["name"] for o in out]
+    assert len(names) == 10 and "right" in names and sum(n.startswith("l") for n in names) == 2
+    assert P.score(True, 4, 4, 0, 0, expert=True) == 150 and P.board_name("Mary Ann Smith") == "Mary S."
+    assert P.board_name("") == "A player"
+
+
+def test_leaderboard_takes_signed_in_players_first_checked_game(client):
+    day = client.get("/api/demo/puzzle").json()["day"]
+    me = {"Cf-Access-Authenticated-User-Email": "pat.player@example.com"}
+    assert client.get("/api/puzzle/me").status_code == 401
+    assert client.get("/api/puzzle/me", headers=me).json() == {"signed_in": True, "name": "Pat P."}
+    chain = ["Alexis Ohanian", "Robin Hood Foundation", "John Overdeck", "Jeff Bezos"]
+    body = {"day": day, "chain": chain, "hints": 1, "wrong": 0, "mode": "classic"}
+    assert client.post("/api/puzzle/score", json=body).status_code == 401
+    assert client.post("/api/puzzle/score", json={**body, "chain": ["Jeff Bezos"]}, headers=me).status_code == 400
+    assert client.post("/api/puzzle/score", json=body, headers=me).json() == {"ok": True, "points": 85, "recorded": True}
+    again = client.post("/api/puzzle/score", json={**body, "hints": 0}, headers=me).json()
+    assert again["recorded"] is False                                   # only the first game of the day counts
+    b = client.get("/api/demo/puzzle/leaderboard").json()
+    assert {"name": "Pat P.", "points": 85, "links": 4, "par": 4, "mode": "classic"} in b["today"]
+    assert any(r["name"] == "Pat P." and r["points"] == 85 for r in b["all_time"])
+    assert "pat.player" not in str(b)
+
+
+def test_suggestions_are_checked_and_only_unsure_ones_wait_for_a_person(client, monkeypatch):
+    me = {"Cf-Access-Authenticated-User-Email": "sam.suggester@example.com"}
+    outcome = {}
+    monkeypatch.setattr(pf._link_check, "check", lambda *a, **kw: dict(outcome))
+    monkeypatch.setattr(pf, "_link_check_client", lambda: None)
+    alerts = []
+    monkeypatch.setattr(pf, "_notify_operator_of_new_submission", lambda *a: alerts.append(a))
+    body = {"a": "Serena Williams", "b": "John Overdeck", "kind": "friends or partners", "source_name": "News",
+            "source_url": "https://news.example/story", "snippet": "They are old friends."}
+    assert client.post("/api/puzzle/suggest", json=body).status_code == 401
+    assert client.post("/api/puzzle/suggest", json={**body, "b": "Pat Q Private"}, headers=me).status_code == 400
+
+    day = client.get("/api/demo/puzzle").json()["day"]
+    assert client.get("/api/demo/puzzle/step", params={"day": day, "from": "Serena Williams",
+                                                       "pick": "John Overdeck"}).json()["reason"] == "no_link"
+    outcome.update(status="approved", relation="FRIEND", quote="Serena Williams and John Overdeck are old friends.",
+                   reason="They are friends.", detail="{}")
+    d = client.post("/api/puzzle/suggest", json={**body, "day": day}, headers=me).json()
+    assert d["status"] == "approved" and d["relation_text"] == "friends or romantic partners"
+    # the proved pick joins the chain now, with its source as the backstory, and counts for everyone
+    assert d["step"]["ok"] and d["step"]["node"] == "John Overdeck" and d["step"]["relation"] == "FRIEND"
+    assert d["step"]["backstory"]["url"] == "https://news.example/story" and d["step"]["backstory"]["added_by_player"]
+    s = client.get("/api/demo/puzzle/step", params={"day": day, "from": "John Overdeck", "pick": "Serena Williams"}).json()
+    assert s["ok"] and s["backstory"]["snippet"] == "Serena Williams and John Overdeck are old friends."
+    pf._puzzle_proved = (None, {})                                       # a restart: reloaded from user_links
+    assert client.get("/api/demo/puzzle/step", params={"day": day, "from": "Serena Williams",
+                                                       "pick": "John Overdeck"}).json()["ok"]
+    conn = pf.db.connect(pf._ml_db())
+    link = conn.execute("SELECT * FROM user_links WHERE submitter_email = 'sam.suggester@example.com'").fetchone()
+    items = conn.execute("SELECT status, reviewed_by FROM service_items WHERE submitter_email = 'sam.suggester@example.com' "
+                         "ORDER BY id").fetchall()
+    conn.close()
+    assert (link["subject"], link["object"], link["predicate"], link["object_type"]) == \
+        ("Serena Williams", "John Overdeck", "FRIEND", "PERSON")
+    assert [tuple(i) if not hasattr(i, "keys") else (i["status"], i["reviewed_by"]) for i in items] == [("approved", "auto-check")]
+    assert alerts == []                                                 # nothing for the admin to do
+
+    outcome.update(status="unsure", relation=None, quote=None, reason="We couldn't read that source automatically.",
+                   detail="http_403")
+    d = client.post("/api/puzzle/suggest", json={**body, "b": "Jeff Bezos"}, headers=me).json()
+    assert d["status"] == "unsure" and len(alerts) == 1                # only unsure ones reach the admin
+    conn = pf.db.connect(pf._ml_db())
+    row = conn.execute("SELECT status, metadata FROM service_items WHERE submitter_email = 'sam.suggester@example.com' "
+                       "ORDER BY id DESC LIMIT 1").fetchone()
+    conn.close()
+    meta = pf.json.loads(row["metadata"])
+    assert row["status"] == "new" and meta["predicate"] == "FRIEND" and meta["auto_check"]["detail"] == "http_403"
+
+
+def test_a_pair_is_not_repeated_on_the_next_day(client, monkeypatch):
+    from datetime import date
+    pairs = [("Serena Williams", "Jeff Bezos"), ("Alexis Ohanian", "Jeff Bezos")]
+    monkeypatch.setattr(pf._puzzle, "PAIRS", pairs)
+    monkeypatch.setattr(pf._puzzle, "pair_order", lambda day, p=None: list(pairs))   # the same order every day
+    d1, d2 = date(2031, 3, 4), date(2031, 3, 5)
+    assert pf._puzzle_for(d1)["a"] == "Serena Williams"
+    assert pf._puzzle_for(d2)["a"] == "Alexis Ohanian"               # yesterday's pair was used
+    pf._puzzle_cache.clear()
+    assert pf._puzzle_for(d1)["a"] == "Serena Williams"               # a restart rebuilds the recorded pair
 
 
 def test_restart_mid_game_rebuilds_todays_puzzle(client):

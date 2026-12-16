@@ -345,6 +345,28 @@ def init_test_department_db(db_path: str) -> None:
         )
         """
     )
+    # Daily puzzle leaderboard (2026-12-16): signed-in players' first finished
+    # game each day. Points are recomputed by the server from the game's counts.
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS puzzle_scores (
+            email TEXT NOT NULL,
+            day TEXT NOT NULL,
+            points INTEGER NOT NULL,
+            solved INTEGER NOT NULL,
+            links INTEGER NOT NULL,
+            par INTEGER NOT NULL,
+            hints INTEGER NOT NULL,
+            wrong INTEGER NOT NULL,
+            mode TEXT NOT NULL,
+            at TEXT NOT NULL,
+            PRIMARY KEY (email, day)
+        )
+        """
+    )
+    # Which pair each day's puzzle used, so a pair isn't repeated within weeks
+    # and a restart rebuilds the same puzzle (2026-12-16).
+    cur.execute("CREATE TABLE IF NOT EXISTS puzzle_days (day TEXT PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL)")
     conn.commit()
     conn.close()
 

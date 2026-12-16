@@ -49,6 +49,32 @@
   .known { margin:0; padding-left:1.2rem; color:var(--muted); font-size:.92rem; }
   .pitch { margin:1rem 0 0; color:var(--muted); font-size:.95rem; }
   footer { margin:2rem 0 0; color:var(--muted); font-size:.82rem; }
+  .level { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:0 0 .8rem; font-size:.9rem; color:var(--muted); }
+  .level button { padding:.25rem .7rem; border-radius:999px; border:1px solid var(--border); background:var(--chip); color:var(--text); font:inherit; cursor:pointer; }
+  .level button.on { border-color:var(--accent); color:var(--accent); font-weight:600; }
+  .level button:disabled { opacity:.5; cursor:default; }
+  .choices { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:.45rem; margin:.2rem 0 0; }
+  .choices button { text-align:left; padding:.55rem .7rem; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); font:inherit; font-size:.92rem; cursor:pointer; }
+  .choices button:hover:not(:disabled) { border-color:var(--accent); }
+  .choices button small { display:block; color:var(--muted); font-size:.75rem; }
+  .choices button.bad { border-color:var(--err); color:var(--muted); text-decoration:line-through; cursor:default; }
+  .choices button.hinted { border-color:var(--warn); }
+  .board { margin:1.6rem 0 0; padding:16px 18px; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+  .board h2 { font-size:1.05rem; margin:0 0 .5rem; }
+  .board ol { margin:0 0 .4rem; padding-left:1.4rem; }
+  .board li { padding:.1rem 0; }
+  .board li span { color:var(--muted); font-size:.85rem; margin-left:.35rem; }
+  .board .empty { font-size:1.05rem; margin:.2rem 0 .6rem; }
+  .board .tabs { display:flex; gap:.4rem; margin:0 0 .6rem; }
+  .board .tabs button { padding:.15rem .6rem; border-radius:999px; border:1px solid var(--border); background:transparent; color:var(--muted); font:inherit; font-size:.85rem; cursor:pointer; }
+  .board .tabs button.on { color:var(--accent); border-color:var(--accent); }
+  .board .cta { margin:.5rem 0 0; }
+  .better { margin:.3rem 0 .6rem; padding:10px 12px; border:1px dashed var(--border); border-radius:8px; font-size:.9rem; }
+  .better a, .better .linkish { color:var(--accent); cursor:pointer; background:none; border:0; padding:0; font:inherit; text-decoration:underline; }
+  .better form { display:grid; gap:.45rem; margin:.6rem 0 0; }
+  .better label { display:grid; gap:.15rem; font-size:.82rem; color:var(--muted); }
+  .better input, .better select, .better textarea { padding:.45rem .6rem; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); font:inherit; font-size:.9rem; }
+  .better textarea { min-height:4.2rem; resize:vertical; }
 </style></head>
 <body><main>
   <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/demo?from=puzzle">Try any two names</a></div>
@@ -56,13 +82,18 @@
   <h1 id="title">Daily connection puzzle</h1>
   <p class="lead" id="lead">Two famous names, one chain of real-world ties. Build the chain one link at a time.</p>
   <div class="meter" id="meter"></div>
+  <div class="level" id="level" hidden></div>
   <ol class="chain" id="chain"></ol>
   <div id="status" role="status" aria-live="polite">Loading today's puzzle…</div>
+  <div class="better" id="better" hidden></div>
   <div id="play" hidden>
     <div class="pick">
       <label for="q" id="ask"></label>
-      <input id="q" type="text" autocomplete="off" placeholder="Search for a person or organization">
-      <ul class="sugg" id="sugg"></ul>
+      <div class="choices" id="choices"></div>
+      <div id="searchbox" hidden>
+        <input id="q" type="text" autocomplete="off" placeholder="Search for a person or organization">
+        <ul class="sugg" id="sugg"></ul>
+      </div>
     </div>
     <div class="tools">
       <button class="btn ghost" id="hint" type="button">Hint</button>
@@ -71,6 +102,11 @@
     </div>
   </div>
   <div id="done"></div>
+  <section class="board" id="board" aria-live="polite">
+    <h2>Leaderboard</h2>
+    <div class="tabs"><button type="button" id="tab-today" class="on">Today</button><button type="button" id="tab-all">All time</button></div>
+    <div id="board-body">Loading…</div>
+  </section>
   <footer>Links come from public records: boards, donations, filings, film credits and news. Only verified public
     figures and organizations can be picked; anyone else is shown as “a private individual”. A link means the two
     appear together in a record, not that they know each other well.</footer>
@@ -121,6 +157,7 @@ function draw() {
     const b = s.backstory || {};
     if (b.snippet) why.append(`“${b.snippet}” `);
     else if (b.why) why.append(b.why);
+    if (b.added_by_player) why.append(s.proved ? "Added by you. " : "Added by a player. ");
     if (b.source) {
       if (b.url) { const a = el("a", "", b.source); a.href = b.url; a.target = "_blank"; a.rel = "noopener"; why.append("Source: ", a); }
       else why.append("Source: " + b.source);
@@ -134,7 +171,63 @@ function draw() {
   if (!S.finished || !S.solved) ol.appendChild(el("li", "gap", S.finished ? "" : "…"));
   ol.appendChild(el("li", "node goal" + (S.solved ? " reached" : ""), P.b));
   meter();
-  if (!S.finished) $("ask").textContent = `Who or what is linked to ${end().label}?`;
+  levelBar();
+  if (!S.finished) {
+    $("ask").textContent = expert() ? `Who or what is linked to ${end().label}?`
+                                    : `Which of these is linked to ${end().label}?`;
+    $("searchbox").hidden = !expert();
+    $("choices").hidden = expert();
+    if (!expert()) loadChoices();
+  }
+}
+
+// --- levels: pick from a list, then free search once you've earned it -------
+const totalPoints = () => (store.get("hoo-points-total") || {}).points || 0;
+const unlocked = () => totalPoints() >= C.expert_unlock_points;
+const expert = () => S.mode === "expert";
+function levelBar() {
+  const box = $("level"); box.innerHTML = ""; box.hidden = false;
+  const canSwitch = unlocked() && !S.chain.length && !S.finished && !S.wrong && !S.hints;
+  const b1 = el("button", expert() ? "" : "on", `Classic: pick from ${C.choices}`);
+  const b2 = el("button", expert() ? "on" : "", unlocked() ? `Expert: search (+${C.expert_bonus} if solved)` : "Expert 🔒");
+  [b1, b2].forEach((b) => { b.type = "button"; b.disabled = !canSwitch; });
+  b1.addEventListener("click", () => { S.mode = "classic"; save(); draw(); });
+  b2.addEventListener("click", () => { S.mode = "expert"; save(); draw(); });
+  box.append("Level:", b1, b2);
+  if (!unlocked()) box.append(el("span", "", `Expert unlocks at ${C.expert_unlock_points} points (you have ${totalPoints()}).`));
+}
+
+let choicesFor = null;
+const chainParam = () => encodeURIComponent(S.chain.map((s) => s.node).join("|"));
+async function loadChoices() {
+  if (S.finished || S.solved || end().node === P.b_node) return;     // reached the end: nothing more to pick
+  const from = end().node, box = $("choices"), key = from + "|" + S.chain.length;
+  if (choicesFor === key && box.childElementCount) return paintChoices();
+  choicesFor = key; box.innerHTML = ""; box.textContent = "Finding names…";
+  let d;
+  try {
+    const r = await fetch(`/api/demo/puzzle/choices?day=${P.day}&from=${encodeURIComponent(from)}&chain=${chainParam()}`);
+    if (r.status === 429) { box.textContent = ""; return status("Too many requests — please wait a little.", "err"); }
+    if (r.status === 410) { box.textContent = ""; return status("A new puzzle has started. Reload the page to play it.", "err"); }
+    d = await r.json();
+  } catch (e) { box.textContent = ""; return status("Network error. Please try again.", "err"); }
+  if (choicesFor !== key || S.finished) return;    // the chain moved on, or the game ended, while we waited
+  S.choices = d.choices || []; S.stuck = !!d.stuck;
+  paintChoices();
+  if (S.stuck) status("There's no public route to the end from here. Undo a link and try another way.", "hint");
+}
+function paintChoices() {
+  const box = $("choices"); box.innerHTML = "";
+  const bad = (S.bad || {})[end().node] || [];
+  (S.choices || []).forEach((c) => {
+    const inChain = c.name === P.a_node || S.chain.some((s) => s.node === c.name);
+    const b = el("button", bad.includes(c.name) ? "bad" : (S.hintName && S.hintName === c.label ? "hinted" : ""), c.label);
+    b.type = "button";
+    b.appendChild(el("small", "", c.person ? "person" : "organization"));
+    b.disabled = bad.includes(c.name) || inChain || S.finished;
+    b.addEventListener("click", () => pick(c));
+    box.appendChild(b);
+  });
 }
 
 // --- search box ----------------------------------------------------------
@@ -181,28 +274,98 @@ async function pick(r) {
   busy = false;
   $("q").value = ""; results = []; showSugg();
   if (!d.ok) {
-    if (d.reason !== "no_link") return status("Pick a name from the suggestions.", "err");
-    S.wrong++; save();
+    if (d.reason !== "no_link") return status("Pick a name from the list.", "err");
+    S.wrong++;
+    S.bad = S.bad || {}; (S.bad[end().node] = S.bad[end().node] || []).push(r.name);
+    save();
     if (S.wrong >= C.max_wrong) { draw(); return finish(false, "That was your last wrong pick."); }
     draw();
-    return status(`Not in our records: no link between ${end().label} and ${r.label}. Try another. ` +
-                  `(Link submissions are coming soon.)`, "err");
+    status(`Not in our records: no link between ${end().label} and ${r.label}. Try another.`, "err");
+    return knowBetter(end(), r);
   }
+  hideBetter();
+  accept(d);
+}
+
+// A linked pick joins the chain (also a pick the player just proved with a source).
+function accept(d, proved) {
   S.chain.push({ node: d.node, label: d.label, relation: d.relation, relations: d.relations, years: d.years,
-                 backstory: d.backstory,
-                 hinted: S.hintLevel > 0 });
-  S.hintLevel = 0;
-  if (d.done) { S.solved = true; save(); draw(); return finish(true); }
+                 backstory: d.backstory, hinted: S.hintLevel > 0, proved: !!proved });
+  S.hintLevel = 0; S.hintName = null;
+  if (d.done) { S.solved = true; S.finished = true; save(); return finish(true); }
   if (S.chain.length >= C.max_chain) { save(); draw(); return finish(false, `Your chain reached ${C.max_chain} links.`); }
   save(); draw();
-  status(`Linked: ${rel(d.relation)}.`, "ok");
-  $("q").focus();
+  if (!proved) status(`Linked: ${rel(d.relation)}.`, "ok");
+  if (expert()) $("q").focus();
 }
 
 $("undo").addEventListener("click", () => {
   if (S.finished || !S.chain.length) return;
-  S.chain.pop(); S.hintLevel = 0; save(); draw(); status("Removed the last link.");
+  S.chain.pop(); S.hintLevel = 0; S.hintName = null; save(); hideBetter(); draw(); status("Removed the last link.");
 });
+
+// --- "Know better?": a missing link becomes a suggestion for review -----------
+const LINK_KINDS = ["worked together", "served on the same board", "family", "friends or partners",
+                    "did business together", "studied together", "other"];
+function hideBetter() { const b = $("better"); b.hidden = true; b.innerHTML = ""; }
+function knowBetter(from, pick) {
+  const a = from.label, b = pick.label;
+  const box = $("better"); box.innerHTML = ""; box.hidden = false;
+  box.append(`Do you know ${a} and ${b} are linked? `);
+  if (!ME || !ME.signed_in) {
+    const s = el("a", "", "Sign up"); s.href = "/request-access?from=puzzle-link" + (refTag ? "-" + refTag : "");
+    box.append(s, " to add the link with a public source. We check it right away, and confirmed links join the map.");
+    return;
+  }
+  const open = el("button", "linkish", "Add it with your source"); open.type = "button";
+  box.append(open, ". We check the source right away; confirmed links join the map.");
+  open.addEventListener("click", () => {
+    open.disabled = true;
+    const f = el("form");
+    const field = (label, input) => { const l = el("label", "", label); l.appendChild(input); f.appendChild(l); return input; };
+    const kind = field("How are they linked?", el("select"));
+    LINK_KINDS.forEach((k) => kind.appendChild(Object.assign(el("option", "", k), { value: k })));
+    const src = field("Source (e.g. a news site, a filing, Wikipedia)", Object.assign(el("input"), { required: true, maxLength: 100 }));
+    const url = field("Link to the source", Object.assign(el("input"), { type: "url", required: true, placeholder: "https://…" }));
+    const quote = field("What does it say? A short quote or description",
+                        Object.assign(el("textarea"), { required: true, minLength: 5, maxLength: 1000 }));
+    const send = Object.assign(el("button", "btn", "Check this source"), { type: "submit" });
+    f.appendChild(send);
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault(); send.disabled = true; send.textContent = "Reading the source…";
+      let d = null, code = 0;
+      try {
+        const r = await fetch("/api/puzzle/suggest", { method: "POST", credentials: "same-origin", redirect: "manual",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ day: P.day, a: from.node, b: pick.name || pick.node, kind: kind.value, source_name: src.value.trim(),
+                                 source_url: url.value.trim(), snippet: quote.value.trim() }) });
+        code = r.status; if (r.ok) d = await r.json();
+      } catch (err) {}
+      box.innerHTML = "";
+      if (!d) {
+        return box.append(code === 429 ? "You've added a lot of links today. Please try again tomorrow."
+                                       : "Sorry, that didn't go through. Please try again later.");
+      }
+      if (d.status === "approved") {
+        // the link is real: give back the points that pick cost, and if the chain hasn't moved on, use the pick
+        if (S.wrong > 0) S.wrong--;
+        const bad = (S.bad || {})[from.node]; if (bad) S.bad[from.node] = bad.filter((n) => n !== (pick.name || pick.node));
+        const usable = d.step && !S.finished && end().node === from.node;
+        box.append(`✅ Confirmed: the source shows ${a} and ${b} are linked` + (d.relation_text ? ` (${d.relation_text})` : "") +
+                   `. We've given back the wrong-pick penalty` + (usable ? ` and added ${b} to your chain` : "") +
+                   `. Thank you for improving the map!`);
+        save(); meter();
+        if (usable) { accept(d.step, true); status(`Linked by your source: ${a} and ${b}.`, "ok"); }
+      } else if (d.status === "rejected") {
+        box.append(`We read the source, but it doesn't show a link between ${a} and ${b}. ${d.reason || ""}`);
+      } else {
+        box.append(`We couldn't confirm it automatically (${(d.reason || "").replace(/\.$/, "")}), so a person will look at it. ` +
+                   `We'll email you when it's decided.`);
+      }
+    });
+    box.appendChild(f);
+  });
+}
 
 $("hint").addEventListener("click", async () => {
   if (S.finished || busy) return;
@@ -211,7 +374,7 @@ $("hint").addEventListener("click", async () => {
   busy = true; status("Looking for a hint…");
   let d;
   try {
-    const r = await fetch(`/api/demo/puzzle/hint?day=${P.day}&from=${encodeURIComponent(end().node)}&level=${level}`);
+    const r = await fetch(`/api/demo/puzzle/hint?day=${P.day}&from=${encodeURIComponent(end().node)}&level=${level}&chain=${chainParam()}`);
     if (r.status === 429) { busy = false; return status("Too many requests — please wait a little.", "err"); }
     d = await r.json();
   } catch (e) { busy = false; return status("Network error. Please try again.", "err"); }
@@ -220,7 +383,7 @@ $("hint").addEventListener("click", async () => {
   S.hints++; S.hintLevel = level; save(); meter();
   if (d.kind === "relation") status(`Hint: the next link is ${rel(d.relation)}.`, "hint");
   else if (d.kind === "sector") status(`Hint: the next step is ${d.text}.`, "hint");
-  else status(`Hint: try ${d.text}.`, "hint");
+  else { status(`Hint: try ${d.text}.`, "hint"); S.hintName = d.text; save(); if (!expert()) paintChoices(); }
 });
 
 $("quit").addEventListener("click", () => { if (!S.finished) finish(false, "You asked for the answer."); });
@@ -229,8 +392,17 @@ $("quit").addEventListener("click", () => { if (!S.finished) finish(false, "You 
 function points() {
   const p = C.points, links = S.chain.length;
   let t = S.hints * p.hint + S.wrong * p.wrong;
-  if (S.solved) t += p.solve + (links < P.par ? (P.par - links) * p.under_par : (links - P.par) * p.over_par);
+  if (S.solved) t += p.solve + (expert() ? C.expert_bonus : 0) +
+                     (links < P.par ? (P.par - links) * p.under_par : (links - P.par) * p.over_par);
   return Math.max(0, t);
+}
+function addPoints(pts) {
+  const t = store.get("hoo-points-total") || { points: 0, days: [] };
+  if ((t.days || []).includes(P.day)) return false;
+  const before = t.points >= C.expert_unlock_points;
+  t.points += pts; t.days = (t.days || []).concat(P.day).slice(-400);
+  store.set("hoo-points-total", t);
+  return !before && t.points >= C.expert_unlock_points;     // just unlocked expert
 }
 function squares() { return S.chain.map((s) => s.hinted ? "💡" : "🟩").join("") + (S.solved ? "" : "❌"); }
 
@@ -245,13 +417,17 @@ function bumpStreak() {
 
 async function finish(solved, why, replay) {
   S.finished = true; S.solved = solved; S.why = why || ""; save();
+  if (solved || replay) hideBetter();
   $("play").hidden = true; status(""); draw();
   const pts = points();
+  let justUnlocked = false;
   if (!replay) {
     if (solved) bumpStreak();
-    meter();
+    justUnlocked = addPoints(pts);
+    meter(); levelBar();
     fetch(`/api/demo/puzzle/done?day=${P.day}&solved=${solved ? 1 : 0}&links=${S.chain.length}&par=${P.par}` +
-          `&hints=${S.hints}&wrong=${S.wrong}&points=${pts}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+          `&hints=${S.hints}&wrong=${S.wrong}&points=${pts}&mode=${S.mode}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+    postScore();
   }
   const d = $("done"); d.innerHTML = "";
   const box = el("div", "done");
@@ -261,6 +437,9 @@ async function finish(solved, why, replay) {
     ? `${links} link${links === 1 ? "" : "s"} · par ${P.par}` + (links < P.par ? " — under par!" : links === P.par ? " — on par" : "")
     : S.why));
   box.appendChild(el("p", "squares", squares()));
+  const left = C.expert_unlock_points - totalPoints();
+  box.appendChild(el("p", "sub", justUnlocked ? "🔓 Expert mode unlocked: tomorrow you can search for any name yourself."
+    : left > 0 ? `${totalPoints()} points in total · ${left} more to unlock Expert mode.` : `${totalPoints()} points in total.`));
   const hintTxt = S.hints ? ` · ${S.hints} hint${S.hints === 1 ? "" : "s"}` : "";
   const text = `hooconnex puzzle #${P.number}\n` +
     (solved ? `${links} links (par ${P.par})${hintTxt}` : `Not solved (par ${P.par})${hintTxt}`) + `\n${squares()}`;
@@ -296,6 +475,63 @@ async function finish(solved, why, replay) {
   if (!replay) box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+// --- leaderboard -------------------------------------------------------------
+let ME = null, BOARD = null, tab = "today";
+const signupHref = () => "/request-access?from=puzzle-board" + (refTag ? "-" + refTag : "");
+async function checkMe() {
+  try {   // logged out: Cloudflare Access redirects this to its login page, which we read as "not signed in"
+    const r = await fetch("/api/puzzle/me", { redirect: "manual", credentials: "same-origin" });
+    ME = r.ok ? await r.json() : null;
+  } catch (e) { ME = null; }
+  paintBoard();
+}
+async function postScore() {
+  if (!ME || !ME.signed_in) return;
+  try {
+    await fetch("/api/puzzle/score", { method: "POST", credentials: "same-origin", redirect: "manual",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day: P.day, chain: S.chain.map((s) => s.node), hints: S.hints, wrong: S.wrong, mode: S.mode || "classic" }) });
+  } catch (e) {}
+  loadBoard();
+}
+async function loadBoard() {
+  try {
+    const r = await fetch("/api/demo/puzzle/leaderboard" + (P && P.day ? "?day=" + P.day : ""));
+    BOARD = r.ok ? await r.json() : { today: [], all_time: [] };
+  } catch (e) { BOARD = { today: [], all_time: [] }; }
+  paintBoard();
+}
+function paintBoard() {
+  const body = $("board-body"); if (!BOARD) return;
+  body.innerHTML = "";
+  $("tab-today").className = tab === "today" ? "on" : ""; $("tab-all").className = tab === "all" ? "on" : "";
+  const rows = tab === "today" ? BOARD.today : BOARD.all_time;
+  if (!rows.length) {
+    body.appendChild(el("p", "empty", tab === "today" ? "🏆 No one's on today's board yet. This could be you."
+                                                     : "🏆 The board is wide open. This could be you."));
+  } else {
+    const ol = el("ol");
+    rows.forEach((x) => {
+      const li = el("li", "", x.name);
+      li.appendChild(el("span", "", tab === "today"
+        ? `${x.points} pts · ${x.links} link${x.links === 1 ? "" : "s"}${x.mode === "expert" ? " · expert" : ""}`
+        : `${x.points} pts · ${x.games} game${x.games === 1 ? "" : "s"}`));
+      ol.appendChild(li);
+    });
+    body.appendChild(ol);
+  }
+  const cta = el("p", "cta");
+  if (ME && ME.signed_in) cta.append(`You're signed in as ${ME.name}: your score goes on the board when you finish.`);
+  else {
+    const a = el("a", "btn", "Sign up and compete"); a.href = signupHref();
+    cta.append(a, el("span", "", "  Only signed-in players appear on the board."));
+    cta.lastChild.style.cssText = "color:var(--muted);font-size:.85rem;margin-left:.5rem";
+  }
+  body.appendChild(cta);
+}
+$("tab-today").addEventListener("click", () => { tab = "today"; paintBoard(); });
+$("tab-all").addEventListener("click", () => { tab = "all"; paintBoard(); });
+
 async function load() {
   let r;
   try { r = await fetch("/api/demo/puzzle?ref=" + encodeURIComponent(ref)); } catch (e) { return status("Network error. Please reload.", "err"); }
@@ -307,11 +543,14 @@ async function load() {
   $("lead").textContent = `Build a chain of real-world ties from ${P.a} to ${P.b}. Our shortest known chain has ` +
     `${P.par} links — can you match it?`;
   S = store.get("hoo-puzzle2-" + P.day) || { chain: [], hints: 0, hintLevel: 0, wrong: 0, finished: false, solved: false };
+  if (!S.mode) S.mode = S.chain.length ? "expert" : "classic";   // a game begun before levels existed was a search game
   status("");
   draw();
   if (S.finished) return finish(S.solved, S.why, true);
   $("play").hidden = false;
 }
+checkMe();
+loadBoard();
 load();
 </script>
 </body></html>
