@@ -92,6 +92,18 @@ def summarize(rows):
             puzzle["by_ref"][ref] = puzzle["by_ref"].get(ref, 0) + 1
         elif et == "puzzle_done":
             puzzle["done"] += 1
+            if "solved" in m:              # build-your-own-chain puzzle (2026-12-15)
+                v2 = puzzle.setdefault("v2", {"games": 0, "solved": 0, "points": 0, "at_or_under_par": 0,
+                                              "hints": 0, "wrong": 0})
+                v2["games"] += 1
+                v2["hints"] += int(m.get("hints") or 0)
+                v2["wrong"] += int(m.get("wrong") or 0)
+                if m.get("solved"):
+                    v2["solved"] += 1
+                    v2["points"] += int(m.get("points") or 0)
+                    if int(m.get("links") or 99) <= int(m.get("par") or 0):
+                        v2["at_or_under_par"] += 1
+                continue
             puzzle["score"] += int(m.get("score") or 0)
             puzzle["of"] += int(m.get("of") or 0)
             if m.get("of") and m.get("score") == m.get("of"):
@@ -112,7 +124,11 @@ def summarize(rows):
         "puzzle": {"views": puzzle["views"], "done": puzzle["done"],
                    "finish_pct": _pct(puzzle["done"], puzzle["views"]),
                    "avg_right_pct": _pct(puzzle["score"], puzzle["of"]), "perfect": puzzle["perfect"],
-                   "views_by_ref": dict(sorted(puzzle["by_ref"].items(), key=lambda kv: -kv[1])[:10])},
+                   "views_by_ref": dict(sorted(puzzle["by_ref"].items(), key=lambda kv: -kv[1])[:10]),
+                   **({"chain_games": {**puzzle["v2"],
+                                       "solve_pct": _pct(puzzle["v2"]["solved"], puzzle["v2"]["games"]),
+                                       "avg_points": round(puzzle["v2"]["points"] / puzzle["v2"]["solved"])
+                                       if puzzle["v2"]["solved"] else 0}} if "v2" in puzzle else {})},
     }
 
 

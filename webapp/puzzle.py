@@ -1,21 +1,23 @@
-"""Daily "Connect A to B" puzzle (gamification Phase 1a, item 4; plan
-~/.claude/plans/peppy-imagining-lynx.md).
+"""Daily "Connect A to B" puzzle, v1 = phase 1 of the build spec (2026-12-15):
+https://claude.ai/artifact/73BtcX2pNR2Pk6Zp6Uwwyq
 
-One puzzle a day, no account needed: two well-known public figures and the
-strongest chain between them. The player fills in the chain one step at a
-time, picking each go-between from four names; the other three are real
-neighbours of the previous step, so they are plausible. Score = steps
-guessed right; the result can be shared as a row of squares.
+One shared puzzle a day, no account needed: two well-known public figures and
+a known chain between them (its length is the par). The player builds their
+own chain one link at a time, searching for any person or organization
+connected to the current end; a pick is accepted if the graph links them and
+comes with its backstory (the record, years and source). Up to 3 hints and 5
+wrong picks per puzzle. Score, streak (kept in the browser) and a spoiler-free
+share card at the end. Link submission, accounts and leaderboards are later
+phases.
 
-Same privacy rule as /demo: only verified public figures are named.
-Unverified people on the chain show as "a private individual" and are filled
-in for the player (not guessable). Organizations are named.
+Same privacy rule as /demo: only verified public figures are named, so only
+they (and organizations) can be picked, and a puzzle's known chain never runs
+through a private person.
 
 Pure logic: graph lookups are passed in by pathfinder.py, so this is testable
 without the graph.
 """
 import datetime
-import random
 import re
 
 # Puzzle #1 is this day; the day rolls over at midnight US Eastern (UTC-5,
@@ -23,10 +25,19 @@ import re
 EPOCH = datetime.date(2026, 12, 10)
 DAY_OFFSET = datetime.timedelta(hours=-5)
 
+# Every point value, limit and threshold in one place (spec: "one config file").
+CONFIG = {
+    "points": {"solve": 100, "under_par": 25, "over_par": -10, "hint": -15, "wrong": -5},
+    "max_hints": 3,
+    "max_wrong": 5,
+    "max_chain": 12,              # links; a chain this long without reaching the end is over
+    # Par range wanted for each weekday (Monday = 0); Sunday is a themed puzzle.
+    "par_by_weekday": {0: (2, 3), 1: (3, 3), 2: (3, 4), 3: (4, 4), 4: (4, 5), 5: (5, 6), 6: (3, 5)},
+    "pairs_to_try": 10,           # path searches per day before settling for the closest par
+}
+
 # Mixed fields, no politicians (Meta ad review, and nobody's side). Pairs not
-# in the verified list or without a good chain are skipped (see choose()).
-# Taylor Swift -> Warren Buffett dropped 2026-12-10: its chain opens with a
-# "friends" link to an insurance CEO, most likely a merged namesake.
+# in the verified list or without a playable chain are skipped.
 PAIRS = [
     ("Serena Williams", "Bill Gates"), ("Oprah Winfrey", "Elon Musk"),
     ("Tom Hanks", "Jeff Bezos"), ("LeBron James", "Warren Buffett"), ("Dolly Parton", "Bill Gates"),
@@ -38,28 +49,53 @@ PAIRS = [
     ("Leonardo DiCaprio", "Larry Page"), ("Billie Jean King", "Oprah Winfrey"), ("Shaquille O'Neal", "Jeff Bezos"),
     ("Ryan Reynolds", "Mark Cuban"), ("Sandra Bullock", "Warren Buffett"), ("Venus Williams", "Melinda French Gates"),
     ("Bono", "Bill Gates"), ("Matt Damon", "Mark Zuckerberg"), ("Gwyneth Paltrow", "Jeff Bezos"),
+    ("Kim Kardashian", "Jeff Bezos"), ("Serena Williams", "Jeff Bezos"), ("Taylor Swift", "Tim Cook"),
+    ("Jimmy Fallon", "Jeff Bezos"), ("Spike Lee", "Michael Jordan"), ("Barbra Streisand", "Warren Buffett"),
 ]
 
-# Never a step or an option: a light daily game, not a scandal quiz.
+# Sunday puzzles: a theme a week, both ends from the same world.
+THEMES = [
+    ("Sports Sunday", [("Serena Williams", "LeBron James"), ("Tom Brady", "Michael Jordan"),
+                       ("Billie Jean King", "Magic Johnson"), ("Shaquille O'Neal", "Venus Williams")]),
+    ("Hollywood Sunday", [("Meryl Streep", "Tom Hanks"), ("George Clooney", "Reese Witherspoon"),
+                          ("Steven Spielberg", "Sandra Bullock"), ("Matt Damon", "Gwyneth Paltrow")]),
+    ("Tech Sunday", [("Bill Gates", "Elon Musk"), ("Tim Cook", "Mark Zuckerberg"),
+                     ("Larry Page", "Michael Dell"), ("Jeff Bezos", "Mark Cuban")]),
+    ("Music Sunday", [("Dolly Parton", "Bono"), ("Beyoncé", "Lady Gaga"),
+                      ("Jay-Z", "Taylor Swift"), ("Barbra Streisand", "Jennifer Lopez")]),
+]
+
+# Hand-checked overrides, "YYYY-MM-DD": ("A", "B"): tried first that day
+# (spec: puzzles are checked by hand until generation proves reliable; see
+# /api/admin/puzzle/preview).
+OVERRIDES = {}
+
+# Never a step, a hint or a pick's backstory: a light daily game, not a scandal quiz.
 AVOID = {"jeffrey epstein", "ghislaine maxwell", "harvey weinstein", "scott rudin", "benjamin netanyahu",
          "andrew cuomo", "robert f kennedy jr", "michael bloomberg", "penny pritzker", "steve ricchetti"}
 
-MIN_STEPS, MAX_STEPS = 3, 5     # 2-4 go-betweens: enough to play, short enough to finish
-MAX_PRIVATE = 1                 # chains mostly hidden aren't a game
-N_OPTIONS = 4
-
-
 _PERIOD = re.compile(r"\s*\((?:in|classes of) [^)]*\)\s*$")
+_YEARS = re.compile(r"\((?:in|classes of) ([^)]*)\)\s*$")
 
 
 def clean(label):
-    """How a step is shown: no period suffix ("Acme (in 2016–2019)" -> "Acme",
-    which would otherwise sit next to plain "Acme" as a wrong option), and
-    raw ALL-CAPS filing names in title case (they'd stand out as the answer)."""
+    """How a step is shown: no period suffix ("Acme (in 2016–2019)" -> "Acme")
+    and raw ALL-CAPS filing names in title case."""
     label = _PERIOD.sub("", label or "").strip()
     if label.isupper() and any(c.isalpha() for c in label):
         label = label.title()
     return label
+
+
+def base_node(node):
+    """Org period node -> the org ("Acme (in 2016–2019)" -> "Acme")."""
+    return _PERIOD.sub("", node or "").strip()
+
+
+def years_of(node):
+    """"2016–2019" from a period node, else ""."""
+    m = _YEARS.search(node or "")
+    return m.group(1) if m else ""
 
 
 _SUFFIX = re.compile(r"\b(the|inc|llc|ltd|plc|corp|corporation|co|company|incorporated|holdings|group)\b")
@@ -80,74 +116,117 @@ def number(day):
     return (day - EPOCH).days + 1
 
 
+def target_par(day):
+    return CONFIG["par_by_weekday"][day.weekday()]
+
+
+def theme(day):
+    """(name, pairs) for a Sunday, else (None, None). One theme per week, in turn."""
+    if day.weekday() != 6:
+        return None, None
+    return THEMES[((day - EPOCH).days // 7) % len(THEMES)]
+
+
 def pair_order(day, pairs=None):
-    """Pairs to try for this day, today's first; the rest are fallbacks."""
-    pairs = PAIRS if pairs is None else pairs
+    """Pairs to try for this day, best first: a hand-checked override, then
+    the theme's pairs on Sunday, then the main list rotated by day."""
+    if pairs is None:
+        name, themed = theme(day)
+        pairs = themed or PAIRS
     n = len(pairs)
     start = (day - EPOCH).days % n
-    return [pairs[(start + i) % n] for i in range(n)]
+    out = [pairs[(start + i) % n] for i in range(n)]
+    pin = OVERRIDES.get(day.isoformat())
+    return ([tuple(pin)] + [p for p in out if p != tuple(pin)]) if pin else out
 
 
-def playable(path, political=lambda node: False):
-    """A redacted demo path (list of steps) that makes a fair puzzle: the
-    right length, mostly named, and no politicians or party committees in
-    the middle (the public pages stay out of politics)."""
-    steps = len(path) - 1
-    middle = path[1:-1]
-    named = [s for s in middle if not s.get("private")]
-    return (MIN_STEPS <= steps <= MAX_STEPS and len(named) >= 2
-            and sum(1 for s in middle if s.get("private")) <= MAX_PRIVATE
-            and not any(political(s.get("node")) for s in named))
-
-
-def build(day, a_label, b_label, path, decoys_for):
-    """The full puzzle, answers included (kept server-side).
-
-    path: redacted steps [{node, label, private, relation}], a first.
-    decoys_for(prev_node, answer_node, exclude) -> candidate labels, best
-    first: plausible wrong answers for one step."""
-    rng = random.Random(f"puzzle-{day.isoformat()}")
-    on_path = {same_key(s.get("label")) for s in path}
-    hops = []
-    prev = path[0]
-    for st in path[1:-1]:
-        hop = {"relation_in": prev.get("relation")}
-        if st.get("private"):
-            hop.update(kind="private", answer="A private individual")
-        else:
-            seen, pool = set(on_path), []
-            for c in decoys_for(prev.get("node"), st.get("node"), on_path):
-                c, key = clean(c), same_key(c)
-                if c and key and key not in seen:
-                    seen.add(key)
-                    pool.append(c)
-            wrong = rng.sample(pool[:12], min(N_OPTIONS - 1, len(pool[:12])))
-            answer = clean(st["label"])
-            options = wrong + [answer]
-            rng.shuffle(options)
-            hop.update(kind="guess", answer=answer, options=options)
-        hops.append(hop)
-        if not st.get("private"):
-            prev = st
-        else:
-            prev = {"node": prev.get("node"), "relation": st.get("relation")}
-    return {"day": day.isoformat(), "number": number(day), "a": a_label, "b": b_label,
-            "steps": len(path) - 1, "hops": hops, "last_relation": path[-2].get("relation")}
-
-
-def public_view(puz):
-    """What the page gets before playing: no answers."""
-    out = {k: puz[k] for k in ("day", "number", "a", "b", "steps")}
-    out["hops"] = [{"kind": h["kind"], "options": h.get("options"),
-                    "answer": h["answer"] if h["kind"] == "private" else None} for h in puz["hops"]]
+def collapse(path):
+    """A redacted path with org periods folded into the org: consecutive steps
+    of the same org become one, so "A -> Acme (in 2012–2015) -> Acme (in
+    2016–2019) -> B" reads A -> Acme -> B. Each step keeps the graph node it
+    stands for (the org, not the period)."""
+    out = []
+    for st in path:
+        node = st.get("node")
+        step = {"node": base_node(node) if node else None, "label": clean(st.get("label")),
+                "private": bool(st.get("private")), "relation": st.get("relation")}
+        if out and not step["private"] and not out[-1]["private"] and same_key(out[-1]["label"]) == same_key(step["label"]):
+            out[-1]["relation"] = step["relation"]      # the link out of the merged step
+            continue
+        out.append(step)
     return out
 
 
-def check(puz, hop, choice):
-    """{correct, answer, relation} for one guess, or None for a bad hop."""
-    if not isinstance(hop, int) or not 0 <= hop < len(puz["hops"]):
-        return None
-    h = puz["hops"][hop]
-    nxt = puz["hops"][hop + 1]["relation_in"] if hop + 1 < len(puz["hops"]) else puz["last_relation"]
-    return {"correct": h["kind"] == "guess" and (choice or "").strip().lower() == h["answer"].lower(),
-            "answer": h["answer"], "relation_in": h["relation_in"], "relation_out": nxt}
+def playable(path, political=lambda node: False, par=None):
+    """A collapsed path that makes a fair puzzle: every go-between can be
+    picked (named, so no private people), none political, and a par in range."""
+    steps = len(path) - 1
+    middle = path[1:-1]
+    lo, hi = par or (2, 6)
+    return (lo <= steps <= hi and all(not s.get("private") and s.get("node") for s in middle)
+            and not any(political(s.get("node")) for s in middle)
+            and not any(same_key(s["label"]) in AVOID for s in middle))
+
+
+def build(day, a_label, b_label, path, theme_name=None):
+    """The full puzzle, answer path included (kept server-side)."""
+    return {"day": day.isoformat(), "number": number(day), "a": a_label, "b": b_label,
+            "a_node": path[0].get("node") or a_label, "b_node": path[-1].get("node") or b_label,
+            "par": len(path) - 1, "theme": theme_name,
+            "answer": [{"node": s.get("node"), "label": s["label"], "relation": s.get("relation")} for s in path]}
+
+
+def public_view(puz):
+    """What the page gets before playing: the ends and the par, no answer."""
+    out = {k: puz[k] for k in ("day", "number", "a", "b", "a_node", "b_node", "par", "theme")}
+    out["config"] = {k: CONFIG[k] for k in ("points", "max_hints", "max_wrong", "max_chain")}
+    return out
+
+
+def answer_view(puz):
+    """The known chain, shown once the player finishes or runs out of picks."""
+    return {"day": puz["day"], "par": puz["par"],
+            "path": [{"label": s["label"], "relation": s.get("relation")} for s in puz["answer"]]}
+
+
+def answer_position(puz, node):
+    """Index of node on the known chain (org periods folded), or None."""
+    key = same_key(base_node(node or ""))
+    for i, s in enumerate(puz["answer"]):
+        if same_key(s.get("node") or s["label"]) == key:
+            return i
+    return None
+
+
+def score(solved, links, par, hints, wrong):
+    """Points for one game: spec table (solve +100, ±per step vs par, hints, wrong picks); never below 0."""
+    p = CONFIG["points"]
+    total = hints * p["hint"] + wrong * p["wrong"]
+    if solved:
+        total += p["solve"]
+        total += (par - links) * p["under_par"] if links < par else (links - par) * p["over_par"]
+    return max(0, total)
+
+
+# Hint 2: what kind of person or organization comes next, from its name.
+_SECTORS = [
+    (re.compile(r"\b(university|college|school|academy|institute of technology)\b", re.I), "a school or university"),
+    (re.compile(r"\b(hospital|health|medical|clinic|cancer)\b", re.I), "a hospital or health organization"),
+    (re.compile(r"\b(foundation|fund|trust|charit|endowment|society)\b", re.I), "a foundation or charity"),
+    (re.compile(r"\b(bank|capital|partners|investment|securities|financial|asset|equity|ventures)\b", re.I),
+     "a finance or investment firm"),
+    (re.compile(r"\b(museum|theatre|theater|opera|symphony|orchestra|arts|film|pictures|studios|records)\b", re.I),
+     "an arts, film or music organization"),
+    (re.compile(r"\b(team|club|league|athletic|sports|nba|nfl)\b", re.I), "a sports organization"),
+    (re.compile(r"\b(council|committee|association|forum|institute|center|centre)\b", re.I),
+     "an association or policy group"),
+]
+
+
+def sector(label, is_person):
+    if is_person:
+        return "a well-known person"
+    for pat, text in _SECTORS:
+        if pat.search(label or ""):
+            return text
+    return "a company or organization"

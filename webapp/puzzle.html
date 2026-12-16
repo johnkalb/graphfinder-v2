@@ -2,50 +2,78 @@
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Daily connection puzzle · hooconnex</title>
-<meta name="description" content="Two famous names, one chain of real-world ties. Can you fill in the links? A new puzzle every day.">
+<meta name="description" content="Two famous names, one chain of real-world ties. Build the chain link by link. A new puzzle every day.">
 <style>
-  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --err:#f85149; --ok:#3fb950; --chip:#21262d; }
-  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --err:#cf222e; --ok:#1a7f37; --chip:#eaeef2; } }
+  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --err:#f85149; --ok:#3fb950; --chip:#21262d; --warn:#d29922; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --err:#cf222e; --ok:#1a7f37; --chip:#eaeef2; --warn:#9a6700; } }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
-  main { max-width:560px; margin:0 auto; padding:28px 16px 64px; }
+  main { max-width:600px; margin:0 auto; padding:28px 16px 64px; }
   .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1rem; }
   .topbar a { color:var(--accent); text-decoration:none; }
-  h1 { font-size:1.5rem; margin:0 0 .3rem; }
-  p.lead { color:var(--muted); margin:0 0 1.2rem; }
-  #status { color:var(--muted); min-height:1.5em; }
-  #status.err { color:var(--err); }
+  h1 { font-size:1.45rem; margin:0 0 .3rem; }
+  .theme { display:inline-block; font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); margin:0 0 .3rem; }
+  p.lead { color:var(--muted); margin:0 0 .8rem; }
+  .meter { display:flex; flex-wrap:wrap; gap:.4rem; margin:0 0 1rem; }
+  .meter span { background:var(--chip); border:1px solid var(--border); border-radius:999px; padding:.15rem .7rem; font-size:.85rem; }
+  #status { min-height:1.5em; margin:.4rem 0; }
+  #status.err { color:var(--err); } #status.ok { color:var(--ok); } #status.hint { color:var(--warn); }
   ol.chain { list-style:none; margin:0; padding:0; }
   li.node { padding:.55rem .8rem; border:1px solid var(--border); border-radius:8px; background:var(--panel); font-weight:600; }
-  li.node.slot { color:var(--muted); font-weight:400; border-style:dashed; }
-  li.node.private { color:var(--muted); font-style:italic; font-weight:400; }
-  li.node.right { border-color:var(--ok); }
-  li.node.wrong { border-color:var(--err); }
-  li.node .was { display:block; font-size:.85rem; font-weight:400; color:var(--err); text-decoration:line-through; }
-  li.rel { padding:.3rem 0 .3rem 1.2rem; color:var(--muted); font-size:.88rem; border-left:2px solid var(--border); margin-left:1rem; min-height:1.2em; }
-  .options { margin:.6rem 0 .2rem; display:grid; gap:.45rem; }
-  .options button { text-align:left; padding:.6rem .8rem; border:1px solid var(--border); border-radius:8px; background:var(--chip); color:var(--text); font:inherit; cursor:pointer; }
-  .options button:hover { border-color:var(--accent); }
-  .ask { margin:.8rem 0 0; font-size:.95rem; }
-  .done { margin:1.4rem 0 0; padding:20px; border:1px solid var(--border); border-radius:10px; background:var(--panel); text-align:center; }
-  .done .score { font-size:1.3rem; font-weight:700; margin:0 0 .3rem; }
-  .done .squares { font-size:1.6rem; letter-spacing:.15rem; margin:0 0 .8rem; }
-  .btn { display:inline-block; margin:.3rem; padding:.55rem 1rem; border-radius:6px; border:0; background:var(--accent); color:#fff; font:inherit; font-weight:600; text-decoration:none; cursor:pointer; }
-  .btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  li.node.end { border-color:var(--accent); }
+  li.node.goal { border-style:dashed; color:var(--muted); }
+  li.node.goal.reached { border-style:solid; border-color:var(--ok); color:var(--text); }
+  li.link { padding:.35rem 0 .35rem 1.1rem; margin-left:1rem; border-left:2px solid var(--ok); color:var(--muted); font-size:.88rem; }
+  li.link .why { display:block; font-size:.8rem; }
+  li.link .why a { color:var(--accent); }
+  li.gap { padding:.35rem 0 .35rem 1.1rem; margin-left:1rem; border-left:2px dashed var(--border); color:var(--muted); font-size:.85rem; }
+  .pick { margin:.6rem 0 0; position:relative; }
+  .pick label { display:block; font-size:.95rem; margin:0 0 .35rem; }
+  .pick input { width:100%; padding:.65rem .8rem; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); font:inherit; }
+  .sugg { list-style:none; margin:.25rem 0 0; padding:0; border:1px solid var(--border); border-radius:8px; background:var(--panel); overflow:hidden; }
+  .sugg:empty { display:none; }
+  .sugg li { padding:.5rem .8rem; cursor:pointer; border-top:1px solid var(--border); }
+  .sugg li:first-child { border-top:0; }
+  .sugg li:hover, .sugg li.on { background:var(--chip); }
+  .sugg li small { color:var(--muted); margin-left:.4rem; }
+  .tools { display:flex; flex-wrap:wrap; gap:.5rem; margin:.7rem 0 0; }
+  .btn { display:inline-block; padding:.5rem .95rem; border-radius:6px; border:1px solid var(--accent); background:var(--accent); color:#fff; font:inherit; font-weight:600; text-decoration:none; cursor:pointer; }
+  .btn.ghost { background:transparent; color:var(--accent); }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .done { margin:1.4rem 0 0; padding:20px; border:1px solid var(--border); border-radius:10px; background:var(--panel); }
+  .done .score { font-size:1.35rem; font-weight:700; margin:0 0 .2rem; text-align:center; }
+  .done .sub { text-align:center; color:var(--muted); margin:0 0 .6rem; }
+  .done .squares { font-size:1.5rem; letter-spacing:.12rem; margin:0 0 .8rem; text-align:center; }
+  .done .row { text-align:center; }
+  .done h3 { font-size:1rem; margin:1.2rem 0 .4rem; }
+  .known { margin:0; padding-left:1.2rem; color:var(--muted); font-size:.92rem; }
   .pitch { margin:1rem 0 0; color:var(--muted); font-size:.95rem; }
   footer { margin:2rem 0 0; color:var(--muted); font-size:.82rem; }
 </style></head>
 <body><main>
   <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/demo?from=puzzle">Try any two names</a></div>
+  <span class="theme" id="theme" hidden></span>
   <h1 id="title">Daily connection puzzle</h1>
-  <p class="lead" id="lead">Two famous names, one chain of real-world ties. Fill in each link.</p>
-  <div id="status" role="status" aria-live="polite">Loading today's puzzle…</div>
+  <p class="lead" id="lead">Two famous names, one chain of real-world ties. Build the chain one link at a time.</p>
+  <div class="meter" id="meter"></div>
   <ol class="chain" id="chain"></ol>
-  <li id="ask" style="list-style:none"></li>
+  <div id="status" role="status" aria-live="polite">Loading today's puzzle…</div>
+  <div id="play" hidden>
+    <div class="pick">
+      <label for="q" id="ask"></label>
+      <input id="q" type="text" autocomplete="off" placeholder="Search for a person or organization">
+      <ul class="sugg" id="sugg"></ul>
+    </div>
+    <div class="tools">
+      <button class="btn ghost" id="hint" type="button">Hint</button>
+      <button class="btn ghost" id="undo" type="button">Undo last link</button>
+      <button class="btn ghost" id="quit" type="button">Show the answer</button>
+    </div>
+  </div>
   <div id="done"></div>
   <footer>Links come from public records: boards, donations, filings, film credits and news. Only verified public
-    figures are named; anyone else on the chain is shown as “a private individual”. A link means the two appear
-    together in a record, not that they know each other well.</footer>
+    figures and organizations can be picked; anyone else is shown as “a private individual”. A link means the two
+    appear together in a record, not that they know each other well.</footer>
 </main>
 <script>
 const REL = {
@@ -58,84 +86,185 @@ const REL = {
   SAME_SCHOOL_OVERLAP: "same school", CO_INVENTOR: "co-inventors", PATENT_ASSIGNED_TO: "patent",
   CREATIVE_COLLAB: "worked on the same production", AWARD: "award", SELF_ATTESTED: "self-reported", LINKEDIN: "professional", OTHER: "linked in records"
 };
-const rel = (r) => r ? (REL[r] || r.toLowerCase().replace(/_/g, " ")) : "";
+const rel = (r) => r ? (REL[r] || r.toLowerCase().replace(/_/g, " ")) : "linked in records";
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || params.get("utm_source") || document.referrer.split("/")[2] || "").slice(0, 40);
 const refTag = ref.replace(/[^a-z0-9_-]/gi, "").slice(0, 14);
+const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-let P = null, hop = 0, marks = [], relEls = [], slotEls = [];
+const store = { get(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } },
+                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 
-function status(t, err) { const s = document.getElementById("status"); s.textContent = t; s.className = err ? "err" : ""; }
-const saved = (day) => { try { return JSON.parse(localStorage.getItem("hoo-puzzle-" + day) || "null"); } catch (e) { return null; } };
-const save = (day, v) => { try { localStorage.setItem("hoo-puzzle-" + day, JSON.stringify(v)); } catch (e) {} };
+let P = null, C = null;     // puzzle; config
+// S: this game. chain = [{node, label, relation, years, backstory, hinted}]
+let S = null;
+
+function status(t, cls) { const s = $("status"); s.textContent = t || ""; s.className = cls || ""; }
+const end = () => S.chain.length ? S.chain[S.chain.length - 1] : { node: P.a, label: P.a };
+const save = () => store.set("hoo-puzzle2-" + P.day, S);
+
+function meter() {
+  const m = $("meter"); m.innerHTML = "";
+  const st = store.get("hoo-streak") || {};
+  m.append(el("span", "", `Par ${P.par} links`), el("span", "", `${S.chain.length} link${S.chain.length === 1 ? "" : "s"} so far`),
+           el("span", "", `Hints left ${C.max_hints - S.hints}`), el("span", "", `Wrong picks left ${C.max_wrong - S.wrong}`));
+  if (st.count) m.append(el("span", "", `Streak ${st.count} 🔥`));
+}
 
 function draw() {
-  const ol = document.getElementById("chain"); ol.innerHTML = "";
-  ol.appendChild(el("li", "node", P.a));
-  relEls = []; slotEls = [];
-  P.hops.forEach((h) => {
-    const r = el("li", "rel", ""); ol.appendChild(r); relEls.push(r);
-    const s = el("li", "node slot", "?"); ol.appendChild(s); slotEls.push(s);
+  const ol = $("chain"); ol.innerHTML = "";
+  ol.appendChild(el("li", "node" + (S.chain.length ? "" : " end"), P.a));
+  S.chain.forEach((s, i) => {
+    const kinds = [...new Set((s.relations && s.relations.length ? s.relations.slice(0, 2) : [s.relation]).map(rel))];
+    const li = el("li", "link", kinds.join(" · ") + (s.years ? ` (${s.years})` : ""));
+    const why = el("span", "why");
+    const b = s.backstory || {};
+    if (b.snippet) why.append(`“${b.snippet}” `);
+    else if (b.why) why.append(b.why);
+    if (b.source) {
+      if (b.url) { const a = el("a", "", b.source); a.href = b.url; a.target = "_blank"; a.rel = "noopener"; why.append("Source: ", a); }
+      else why.append("Source: " + b.source);
+    }
+    li.appendChild(why);
+    ol.appendChild(li);
+    const last = i === S.chain.length - 1;
+    if (s.node === P.b_node) return;
+    ol.appendChild(el("li", "node" + (last ? " end" : ""), s.label));
   });
-  const r = el("li", "rel", ""); ol.appendChild(r); relEls.push(r);
-  ol.appendChild(el("li", "node", P.b));
+  if (!S.finished || !S.solved) ol.appendChild(el("li", "gap", S.finished ? "" : "…"));
+  ol.appendChild(el("li", "node goal" + (S.solved ? " reached" : ""), P.b));
+  meter();
+  if (!S.finished) $("ask").textContent = `Who or what is linked to ${end().label}?`;
 }
 
-function fill(i, res, picked) {
-  const s = slotEls[i];
-  s.className = "node " + (P.hops[i].kind === "private" ? "private" : (res.correct ? "right" : "wrong"));
-  s.textContent = res.answer;
-  if (P.hops[i].kind === "guess" && !res.correct && picked) s.appendChild(el("span", "was", picked));
-  relEls[i].textContent = rel(res.relation_in);
-  relEls[i + 1].textContent = rel(res.relation_out);
+// --- search box ----------------------------------------------------------
+let timer = null, results = [], on = -1;
+function showSugg() {
+  const ul = $("sugg"); ul.innerHTML = "";
+  results.forEach((r, i) => {
+    const li = el("li", i === on ? "on" : "", r.label);
+    li.appendChild(el("small", "", r.person ? "person" : "organization"));
+    li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(r); });
+    ul.appendChild(li);
+  });
 }
+$("q").addEventListener("input", () => {
+  clearTimeout(timer);
+  const q = $("q").value.trim();
+  if (q.length < 2) { results = []; return showSugg(); }
+  timer = setTimeout(async () => {
+    try {
+      const r = await fetch("/api/demo/puzzle/search?q=" + encodeURIComponent(q));
+      if (r.status === 429) return status("Too many requests — please wait a little.", "err");
+      results = r.ok ? await r.json() : []; on = results.length ? 0 : -1; showSugg();
+    } catch (e) {}
+  }, 180);
+});
+$("q").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { on = Math.min(on + 1, results.length - 1); showSugg(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { on = Math.max(on - 1, 0); showSugg(); e.preventDefault(); }
+  else if (e.key === "Enter" && results[on]) { e.preventDefault(); pick(results[on]); }
+});
 
-async function guess(choice) {
-  const ask = document.getElementById("ask");
-  ask.querySelectorAll("button").forEach((b) => b.disabled = true);
-  let res;
+let busy = false;
+async function pick(r) {
+  if (busy || S.finished) return;
+  if (S.chain.some((s) => s.node === r.name) || r.name === P.a_node) return status(`${r.label} is already in your chain.`, "err");
+  busy = true; status(`Checking the record for ${end().label} and ${r.label}…`);
+  let d;
   try {
-    const r = await fetch(`/api/demo/puzzle/guess?day=${P.day}&hop=${hop}&choice=${encodeURIComponent(choice)}`);
-    if (r.status === 410) return status("A new puzzle has started. Reload the page to play it.", true);
-    if (!r.ok) throw new Error();
-    res = await r.json();
-  } catch (e) { ask.querySelectorAll("button").forEach((b) => b.disabled = false); return status("Network error. Please try again.", true); }
-  status("");
-  fill(hop, res, choice);
-  if (P.hops[hop].kind === "guess") marks.push(res.correct ? 1 : 0);
-  hop++;
-  next();
-}
-
-function next() {
-  const ask = document.getElementById("ask"); ask.innerHTML = "";
-  if (hop >= P.hops.length) { ask.remove(); return finish(true); }
-  const h = P.hops[hop];
-  if (h.kind === "private") return guess("");          // not guessable: fill it in
-  const who = hop === 0 ? P.a : slotEls[hop - 1].firstChild.textContent;
-  ask.appendChild(el("p", "ask", who === "A private individual"
-    ? "Who or what comes next?" : `Who or what comes after ${who}?`));
-  const box = el("div", "options");
-  h.options.forEach((o) => { const b = el("button", "", o); b.addEventListener("click", () => guess(o)); box.appendChild(b); });
-  ask.appendChild(box);
-  // the choices sit right under the step being guessed, not below the whole chain
-  slotEls[hop].after(ask);
-  slotEls[hop].scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-function squares(m) { return m.map((x) => x ? "🟩" : "🟥").join(""); }
-
-function finish(fresh) {
-  const score = marks.reduce((a, b) => a + b, 0), of = marks.length;
-  if (fresh) {
-    save(P.day, { marks, chain: slotEls.map((s) => s.className + "|" + s.innerHTML), rels: relEls.map((r) => r.textContent) });
-    fetch(`/api/demo/puzzle/done?day=${P.day}&score=${score}&of=${of}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+    const resp = await fetch(`/api/demo/puzzle/step?day=${P.day}&from=${encodeURIComponent(end().node)}&pick=${encodeURIComponent(r.name)}`);
+    if (resp.status === 410) { busy = false; return status("A new puzzle has started. Reload the page to play it.", "err"); }
+    if (resp.status === 429) { busy = false; return status("Too many requests — please wait a little.", "err"); }
+    d = await resp.json();
+  } catch (e) { busy = false; return status("Network error. Please try again.", "err"); }
+  busy = false;
+  $("q").value = ""; results = []; showSugg();
+  if (!d.ok) {
+    if (d.reason !== "no_link") return status("Pick a name from the suggestions.", "err");
+    S.wrong++; save();
+    if (S.wrong >= C.max_wrong) { draw(); return finish(false, "That was your last wrong pick."); }
+    draw();
+    return status(`Not in our records: no link between ${end().label} and ${r.label}. Try another. ` +
+                  `(Link submissions are coming soon.)`, "err");
   }
-  const d = document.getElementById("done"); d.innerHTML = "";
+  S.chain.push({ node: d.node, label: d.label, relation: d.relation, relations: d.relations, years: d.years,
+                 backstory: d.backstory,
+                 hinted: S.hintLevel > 0 });
+  S.hintLevel = 0;
+  if (d.done) { S.solved = true; save(); draw(); return finish(true); }
+  if (S.chain.length >= C.max_chain) { save(); draw(); return finish(false, `Your chain reached ${C.max_chain} links.`); }
+  save(); draw();
+  status(`Linked: ${rel(d.relation)}.`, "ok");
+  $("q").focus();
+}
+
+$("undo").addEventListener("click", () => {
+  if (S.finished || !S.chain.length) return;
+  S.chain.pop(); S.hintLevel = 0; save(); draw(); status("Removed the last link.");
+});
+
+$("hint").addEventListener("click", async () => {
+  if (S.finished || busy) return;
+  if (S.hints >= C.max_hints) return status("No hints left for today.", "err");
+  const level = Math.min(S.hintLevel + 1, 3);
+  busy = true; status("Looking for a hint…");
+  let d;
+  try {
+    const r = await fetch(`/api/demo/puzzle/hint?day=${P.day}&from=${encodeURIComponent(end().node)}&level=${level}`);
+    if (r.status === 429) { busy = false; return status("Too many requests — please wait a little.", "err"); }
+    d = await r.json();
+  } catch (e) { busy = false; return status("Network error. Please try again.", "err"); }
+  busy = false;
+  if (d.kind === "stuck") return status(d.text, "hint");          // no charge for "no route from here"
+  S.hints++; S.hintLevel = level; save(); meter();
+  if (d.kind === "relation") status(`Hint: the next link is ${rel(d.relation)}.`, "hint");
+  else if (d.kind === "sector") status(`Hint: the next step is ${d.text}.`, "hint");
+  else status(`Hint: try ${d.text}.`, "hint");
+});
+
+$("quit").addEventListener("click", () => { if (!S.finished) finish(false, "You asked for the answer."); });
+
+// --- end of game -----------------------------------------------------------
+function points() {
+  const p = C.points, links = S.chain.length;
+  let t = S.hints * p.hint + S.wrong * p.wrong;
+  if (S.solved) t += p.solve + (links < P.par ? (P.par - links) * p.under_par : (links - P.par) * p.over_par);
+  return Math.max(0, t);
+}
+function squares() { return S.chain.map((s) => s.hinted ? "💡" : "🟩").join("") + (S.solved ? "" : "❌"); }
+
+function bumpStreak() {
+  const st = store.get("hoo-streak") || { count: 0, best: 0, last: null };
+  if (st.last === P.day) return;
+  const y = new Date(P.day + "T12:00:00Z"); y.setUTCDate(y.getUTCDate() - 1);
+  st.count = st.last === y.toISOString().slice(0, 10) ? st.count + 1 : 1;
+  st.best = Math.max(st.best || 0, st.count); st.last = P.day;
+  store.set("hoo-streak", st);
+}
+
+async function finish(solved, why, replay) {
+  S.finished = true; S.solved = solved; S.why = why || ""; save();
+  $("play").hidden = true; status(""); draw();
+  const pts = points();
+  if (!replay) {
+    if (solved) bumpStreak();
+    meter();
+    fetch(`/api/demo/puzzle/done?day=${P.day}&solved=${solved ? 1 : 0}&links=${S.chain.length}&par=${P.par}` +
+          `&hints=${S.hints}&wrong=${S.wrong}&points=${pts}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+  }
+  const d = $("done"); d.innerHTML = "";
   const box = el("div", "done");
-  box.appendChild(el("p", "score", `${score} of ${of} right`));
-  box.appendChild(el("p", "squares", squares(marks)));
-  const text = `hooconnex puzzle #${P.number}: ${P.a} → ${P.b} in ${P.steps} steps\n${squares(marks)} ${score}/${of}`;
+  const links = S.chain.length;
+  box.appendChild(el("p", "score", solved ? `${pts} points` : "Not solved this time"));
+  box.appendChild(el("p", "sub", solved
+    ? `${links} link${links === 1 ? "" : "s"} · par ${P.par}` + (links < P.par ? " — under par!" : links === P.par ? " — on par" : "")
+    : S.why));
+  box.appendChild(el("p", "squares", squares()));
+  const hintTxt = S.hints ? ` · ${S.hints} hint${S.hints === 1 ? "" : "s"}` : "";
+  const text = `hooconnex puzzle #${P.number}\n` +
+    (solved ? `${links} links (par ${P.par})${hintTxt}` : `Not solved (par ${P.par})${hintTxt}`) + `\n${squares()}`;
+  const row = el("div", "row");
   const share = el("button", "btn", "Share result");
   share.addEventListener("click", async () => {
     const url = location.origin + "/demo/puzzle?ref=share";
@@ -144,37 +273,44 @@ function finish(fresh) {
       else { await navigator.clipboard.writeText(text + "\n" + url); share.textContent = "Copied"; }
     } catch (e) {}
   });
-  box.appendChild(share);
-  const demo = el("a", "btn ghost", "Connect any two names"); demo.href = "/demo?from=puzzle"; box.appendChild(demo);
+  row.appendChild(share);
+  const demo = el("a", "btn ghost", "Connect any two names"); demo.href = "/demo?from=puzzle"; row.appendChild(demo);
+  box.appendChild(row);
+  try {
+    const r = await fetch(`/api/demo/puzzle/answer?day=${P.day}`);
+    if (r.ok) {
+      const a = await r.json();
+      box.appendChild(el("h3", "", `The known chain (${a.par} links)`));
+      const ol = el("ol", "known");
+      a.path.forEach((s, i) => ol.appendChild(el("li", "", s.label + (i < a.path.length - 1 ? ` — ${rel(s.relation)} →` : ""))));
+      box.appendChild(ol);
+    }
+  } catch (e) {}
   const pitch = el("p", "pitch");
   pitch.append("With your own account, the chain starts from ", el("b", "", "you"),
                " and ends at the funder, employer or board member you want to reach. ");
   const a = el("a", "", "Get your own map"); a.href = "/request-access?from=puzzle" + (refTag ? "-" + refTag : "");
-  pitch.append(a, ". A new puzzle comes out every day.");
+  pitch.append(a, ". A new puzzle comes out every day at midnight Eastern.");
   box.appendChild(pitch);
   d.appendChild(box);
-  box.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!replay) box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 async function load() {
   let r;
-  try { r = await fetch("/api/demo/puzzle?ref=" + encodeURIComponent(ref)); } catch (e) { return status("Network error. Please reload.", true); }
-  if (r.status === 429) return status("Too many requests — please wait a little.", true);
-  if (!r.ok) return status("Today's puzzle isn't ready yet — please try again in a minute.", true);
-  P = await r.json();
-  document.getElementById("title").textContent = `Puzzle #${P.number}: ${P.a} to ${P.b}`;
-  document.getElementById("lead").textContent =
-    `${P.a} and ${P.b} are ${P.steps} steps apart through real-world ties. Pick each link in the chain.`;
+  try { r = await fetch("/api/demo/puzzle?ref=" + encodeURIComponent(ref)); } catch (e) { return status("Network error. Please reload.", "err"); }
+  if (r.status === 429) return status("Too many requests — please wait a little.", "err");
+  if (!r.ok) return status("Today's puzzle isn't ready yet — please try again in a minute.", "err");
+  P = await r.json(); C = P.config;
+  if (P.theme) { $("theme").textContent = P.theme; $("theme").hidden = false; }
+  $("title").textContent = `Puzzle #${P.number}: ${P.a} to ${P.b}`;
+  $("lead").textContent = `Build a chain of real-world ties from ${P.a} to ${P.b}. Our shortest known chain has ` +
+    `${P.par} links — can you match it?`;
+  S = store.get("hoo-puzzle2-" + P.day) || { chain: [], hints: 0, hintLevel: 0, wrong: 0, finished: false, solved: false };
   status("");
   draw();
-  const prev = saved(P.day);
-  if (prev && prev.chain && prev.chain.length === slotEls.length) {
-    prev.chain.forEach((c, i) => { const k = c.indexOf("|"); slotEls[i].className = c.slice(0, k); slotEls[i].innerHTML = c.slice(k + 1); });
-    (prev.rels || []).forEach((t, i) => { if (relEls[i]) relEls[i].textContent = t; });
-    marks = prev.marks; hop = P.hops.length;
-    return finish(false);
-  }
-  next();
+  if (S.finished) return finish(S.solved, S.why, true);
+  $("play").hidden = false;
 }
 load();
 </script>

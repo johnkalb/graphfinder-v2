@@ -4345,6 +4345,20 @@ def _demo_rate_limited(request: Request, kind: str) -> bool:
         return False
 
 
+_NAMESAKE_NODE = re.compile(r"^(.+?) \(([^)]*)\)$")
+
+
+def _person_namesake(name):
+    """A person kept apart from same-named people by employer or role, e.g.
+    "Joe Franco (Dreamwear Inc)". The suffix hides the person from
+    _looks_like_person, so these must be checked separately (2026-12-15).
+    Org period nodes ("Acme (in 2016–2019)") are not namesakes."""
+    m = _NAMESAKE_NODE.match(name or "")
+    if not m or m.group(2).startswith(("in ", "classes of ")):
+        return False
+    return _looks_like_person(m.group(1))
+
+
 def _demo_redact_paths(paths, verified):
     """Public-safe copy of path results: unverified people become anonymous."""
     out = []
@@ -4352,7 +4366,7 @@ def _demo_redact_paths(paths, verified):
         steps = []
         for st in p.get("path", []):
             name = st.get("node") or ""
-            private = name.lower() not in verified and _looks_like_person(name)
+            private = name.lower() not in verified and (_looks_like_person(name) or _person_namesake(name))
             steps.append({"node": None if private else name,
                           "label": "A private individual" if private else (st.get("label") or name),
                           "private": private, "relation": st.get("relation"), "cats": st.get("cats") or []})
@@ -4529,35 +4543,6 @@ def _puzzle_political(node):
     return any(int(_igraph_cats_mask[e]) & _political_bits for e in _igraph_graph.incident(i))
 
 
-def _puzzle_decoys(prev_node, answer_node, exclude):
-    """Plausible wrong answers for one step: other neighbours of the previous
-    step of the same kind (verified people for a person, organizations for an
-    organization), best known first."""
-    verified = _load_demo_verified()
-    want_org = not _looks_like_person(answer_node) or _label_is_org(_get_label(answer_node))
-
-    def ok(nm):
-        if " (in " in nm or nm.isupper():        # period nodes, raw filing names
-            return False
-        if want_org:
-            return not _looks_like_person(nm) or _label_is_org(_get_label(nm))
-        return nm.lower() in verified and not _label_is_org(_get_label(nm))
-    out = []
-    for hub in (prev_node, answer_node):
-        i = _igraph_name_to_idx.get(hub or "")
-        if i is None:
-            continue
-        nbrs = [j for j in _igraph_graph.neighbors(i) if ok(_igraph_nodes[j])]
-        nbrs.sort(key=lambda j: -_igraph_graph.degree(j))
-        out += [_get_label(_igraph_nodes[j]) for j in nbrs[:40]
-                if _igraph_nodes[j] != answer_node and not _puzzle_political(_igraph_nodes[j])]
-        if len(out) >= 12:
-            break
-    if not want_org and len(out) < 3:
-        out += [_get_label(n) for n in _famous() if not _puzzle_political(n)]
-    return out
-
-
 def _puzzle_path(a, b):
     if _path_process_pool is not None:
         try:
@@ -4567,28 +4552,183 @@ def _puzzle_path(a, b):
     return _find_path_dispatch(a, b)
 
 
+def _puzzle_paths(a, b):
+    """Collapsed public-safe paths a -> b (org periods folded, private people redacted)."""
+    res = _drop_removed_link_paths(_puzzle_path(a, b))
+    return [_puzzle.collapse(p["path"]) for p in _demo_redact_paths(res.get("paths") or [], _load_demo_verified())]
+
+
 def _puzzle_for(day):
+    """The day's puzzle: the first pair (in pair_order) with a playable chain
+    whose par is in the weekday's range; failing that, the playable chain
+    closest to the range."""
     with _puzzle_lock:
         if day in _puzzle_cache:
             return _puzzle_cache[day]
         verified = _load_demo_verified()
-        puz = None
-        for a, b in _puzzle.pair_order(day)[:8]:      # today's pair, then a few fallbacks
+        lo, hi = _puzzle.target_par(day)
+        theme_name, _ = _puzzle.theme(day)
+        best = None                    # (distance from the par range, puzzle)
+        tried = 0
+        for a, b in _puzzle.pair_order(day):
             if a.lower() not in verified or b.lower() not in verified:
                 continue
-            res = _drop_removed_link_paths(_puzzle_path(a, b))
-            for p in _demo_redact_paths(res.get("paths") or [], verified):
-                if _puzzle.playable(p["path"], _puzzle_political):
-                    puz = _puzzle.build(day, a, b, p["path"], _puzzle_decoys)
-                    break
-            if puz:
+            if tried >= _puzzle.CONFIG["pairs_to_try"]:
                 break
+            tried += 1
+            for path in sorted(_puzzle_paths(a, b), key=len):
+                if not _puzzle.playable(path, _puzzle_political):
+                    continue
+                par = len(path) - 1
+                dist = 0 if lo <= par <= hi else min(abs(par - lo), abs(par - hi))
+                if best is None or dist < best[0]:
+                    best = (dist, _puzzle.build(day, a, b, path, theme_name))
+                if dist == 0:
+                    break
+            if best and best[0] == 0:
+                break
+        puz = best[1] if best else None
         if puz is None:
             logger.warning("puzzle: no playable pair for %s", day)
         _puzzle_cache[day] = puz
-        for old in [d for d in _puzzle_cache if d < day - timedelta(days=2)]:
+        for old in [d for d in _puzzle_cache if d < _puzzle.today() - timedelta(days=2)]:
             del _puzzle_cache[old]
         return puz
+
+
+# Org period nodes ("Acme (in 2016–2019)") hang off their org: picking "Acme"
+# means any of them. (graph, {base name: [vertex ids]}), rebuilt when the graph reloads.
+_puzzle_period_index = (None, {})
+
+
+def _puzzle_family(node):
+    """Vertex ids standing for node: itself plus its org periods."""
+    global _puzzle_period_index
+    g = _igraph_graph
+    if g is None or not node:
+        return []
+    if _puzzle_period_index[0] is not g:
+        idx = {}
+        for i, nm in enumerate(_igraph_nodes):
+            if " (in " in nm or " (classes of " in nm:
+                idx.setdefault(_puzzle.base_node(nm), []).append(i)
+        _puzzle_period_index = (g, idx)
+    out = list(_puzzle_period_index[1].get(node, []))
+    i = _igraph_name_to_idx.get(node)
+    if i is not None:
+        out.insert(0, i)
+    return out
+
+
+def _puzzle_node(name):
+    """Graph node for a picked name, or None."""
+    if not name:
+        return None
+    if name in _igraph_name_to_idx:
+        return name
+    r = _resolve_name(name)
+    if r and (r in _igraph_name_to_idx or _puzzle_family(r)):
+        return r
+    return name if _puzzle_family(name) else None
+
+
+def _puzzle_pickable(node):
+    """Players may pick verified public figures and organizations only."""
+    if not node or " (in " in node or node.lower() in _puzzle.AVOID or _person_namesake(node):
+        return False
+    return node.lower() in _load_demo_verified() or not _looks_like_person(node)
+
+
+def _puzzle_link(a, b):
+    """The strongest graph link between a and b (org periods count as the org):
+    {relation, cats, years, u, v} or None."""
+    fa, fb = _puzzle_family(a), _puzzle_family(b)
+    if not fa or not fb:
+        return None
+    small, other = (fa, set(fb)) if len(fa) <= len(fb) else (fb, set(fa))
+    best = None
+    for i in small:
+        for j in _igraph_graph.neighbors(i):
+            if j in other:
+                eid = _igraph_graph.get_eid(i, j)
+                p = float(_igraph_prob[eid])
+                if best is None or p > best[0]:
+                    best = (p, eid, i, j)
+    if best is None:
+        return None
+    _p, eid, i, j = best
+    mask = int(_igraph_cats_mask[eid])
+    cats = [_igraph_cats_vocab[k] for k in range(len(_igraph_cats_vocab)) if mask & (1 << k)]
+    rel = max(cats, key=lambda c: _CATEGORY_PROB.get(c, 0.0)) if cats else None
+    u, v = _igraph_nodes[i], _igraph_nodes[j]
+    return {"relation": rel, "cats": cats, "years": _puzzle.years_of(u) or _puzzle.years_of(v), "u": u, "v": v}
+
+
+# What each link type means, for links with no stored record (2026-12-15):
+# says what kind of record joins them instead of naming a source we can't back.
+_PUZZLE_REL_WHY = {
+    "FAMILY": "Recorded as family members.", "FRIEND": "Recorded as friends or partners.",
+    "CO_DIRECTOR": "Served on the same board.", "CO_OFFICER": "Officers of the same organization.",
+    "CO_EXECUTIVE": "Executives at the same organization.", "EMPLOYMENT": "Worked for, or at, the same organization.",
+    "ADVISORY": "An advisory role.", "MEMBERSHIP": "Members of the same organization.",
+    "EDUCATION": "Attended the same school.", "SAME_SCHOOL_OVERLAP": "At the same school at the same time.",
+    "SAME_ORG_OVERLAP": "At the same organization at the same time.", "DONATION": "A recorded donation.",
+    "FINANCIAL": "A recorded financial tie.", "LOBBYING": "A lobbying relationship.",
+    "SEC_INSIDER": "Company insiders in SEC filings.", "CREATIVE_COLLAB": "Worked on the same film, show or record.",
+    "AWARD": "Linked through an award.", "TRAVEL_MET": "Recorded as having met or travelled together.",
+    "NEWS_COMENTION": "Named together in news coverage.", "CO_OCCURS_DOC": "Named together in documents.",
+    "CO_INVENTOR": "Named on the same patent.", "PATENT_ASSIGNED_TO": "A patent assigned to the organization.",
+}
+
+
+def _puzzle_backstory(link):
+    """Where a link comes from: the first evidence record with a snippet or
+    source, else what the link type means."""
+    ev = _load_evidence()
+    lu, lv = _get_label(link["u"]).lower(), _get_label(link["v"]).lower()
+    for rel in [link["relation"]] + [c for c in link["cats"] if c != link["relation"]]:
+        for key in (f"{lu}|{lv}|{rel}", f"{lv}|{lu}|{rel}"):
+            for item in ev.get(key, []):
+                if item.get("snippet") or item.get("source"):
+                    return {"source": item.get("source") or "", "snippet": (item.get("snippet") or "")[:400],
+                            "url": item.get("url") or ""}
+    return {"source": "", "url": "", "snippet": "",
+            "why": " ".join(_PUZZLE_REL_WHY[c] for c in _puzzle_rel_order(link)[:2] if c in _PUZZLE_REL_WHY)}
+
+
+def _puzzle_rel_order(link):
+    """The link's types, strongest first."""
+    return sorted(link["cats"], key=lambda c: -_CATEGORY_PROB.get(c, 0.0))
+
+
+def _puzzle_next_step(puz, node):
+    """The next step toward the end from node: along the known chain if node
+    is on it, else the first nameable step of a fresh path search. None when
+    there's no public route from here."""
+    pos = _puzzle.answer_position(puz, node)
+    if pos is not None and pos + 1 < len(puz["answer"]):
+        s = puz["answer"][pos + 1]
+        return {"node": s["node"], "label": s["label"], "relation": puz["answer"][pos].get("relation")}
+    for path in _puzzle_paths(node, puz["b_node"]):
+        if len(path) >= 2 and not path[1]["private"] and path[1]["node"] and not _puzzle_political(path[1]["node"]):
+            return {"node": path[1]["node"], "label": path[1]["label"], "relation": path[0].get("relation")}
+    return None
+
+
+async def _puzzle_get(day):
+    """(puzzle, None) for today's or yesterday's puzzle (rebuilt if the app
+    restarted mid-game), or (None, error response)."""
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return None, JSONResponse(status_code=400, content={"error": "bad_day"})
+    puz = _puzzle_cache.get(d)
+    if puz is None and d not in _puzzle_cache and timedelta(0) <= _puzzle.today() - d <= timedelta(days=1) \
+            and _graph_backend_ready():
+        puz = await asyncio.get_event_loop().run_in_executor(None, _puzzle_for, d)
+    if not puz:
+        return None, JSONResponse(status_code=410, content={"error": "puzzle_gone"})
+    return puz, None
 
 
 @app.get("/demo/puzzle", response_class=HTMLResponse)
@@ -4619,33 +4759,121 @@ async def puzzle_today(request: Request):
     return _puzzle.public_view(puz)
 
 
-@app.get("/api/demo/puzzle/guess")
-async def puzzle_guess(request: Request, day: str = Query(..., max_length=10), hop: int = Query(...),
-                       choice: str = Query(default="", max_length=300)):
+@app.get("/api/demo/puzzle/search")
+async def puzzle_search(request: Request, q: str = Query(default="", max_length=100)):
+    """Names a player can pick: verified public figures and organizations."""
+    if not q or len(q.strip()) < 2:
+        return []
     if _demo_rate_limited(request, "search"):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
-    try:
-        d = datetime.strptime(day, "%Y-%m-%d").date()
-    except ValueError:
-        return JSONResponse(status_code=400, content={"error": "bad_day"})
-    puz = _puzzle_cache.get(d)
-    if not puz:
-        return JSONResponse(status_code=410, content={"error": "puzzle_gone"})
-    res = _puzzle.check(puz, hop, choice)
-    if res is None:
-        return JSONResponse(status_code=400, content={"error": "bad_hop"})
-    return res
+    verified = _load_demo_verified()
+    cands, seen = [], set()
+    for e in _find_entry(q.strip()):
+        node = e["canonical"]
+        if not _puzzle_pickable(node):
+            continue
+        raw = _get_label(node)
+        label = _puzzle.clean(raw)
+        key = _puzzle.same_key(label)
+        if key in seen:
+            continue
+        seen.add(key)
+        cands.append({"name": node, "label": label, "person": node.lower() in verified,
+                      "_caps": raw.isupper() and any(c.isalpha() for c in raw)})
+        if len(cands) >= 30:
+            break
+    # Raw ALL-CAPS filing names ("DREAMWORKS ANIMATION LLC") only when nothing better matches.
+    if any(not c["_caps"] for c in cands):
+        cands = [c for c in cands if not c["_caps"]]
+    return [{k: c[k] for k in ("name", "label", "person")} for c in cands[:8]]
+
+
+@app.get("/api/demo/puzzle/step")
+async def puzzle_step(request: Request, day: str = Query(..., max_length=10),
+                      frm: str = Query(..., alias="from", max_length=300), pick: str = Query(..., max_length=300)):
+    """Is pick linked to the end of the player's chain? With the backstory if so."""
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    puz, err = await _puzzle_get(day)
+    if err:
+        return err
+    a, b = _puzzle_node(frm), _puzzle_node(pick)
+    if not a or not (a == puz["a_node"] or _puzzle_pickable(a)):
+        return JSONResponse(status_code=400, content={"error": "bad_from"})
+    if not b or not (b == puz["b_node"] or _puzzle_pickable(b)):
+        return {"ok": False, "reason": "not_pickable"}
+    if b == a:
+        return {"ok": False, "reason": "same"}
+    link = await asyncio.get_event_loop().run_in_executor(None, _puzzle_link, a, b)
+    if not link:
+        return {"ok": False, "reason": "no_link"}
+    return {"ok": True, "node": b, "label": _puzzle.clean(_get_label(b)), "relation": link["relation"],
+            "relations": _puzzle_rel_order(link)[:3], "years": link["years"],
+            "backstory": _puzzle_backstory(link), "done": b == puz["b_node"]}
+
+
+@app.get("/api/demo/puzzle/hint")
+async def puzzle_hint(request: Request, day: str = Query(..., max_length=10),
+                      frm: str = Query(..., alias="from", max_length=300), level: int = Query(..., ge=1, le=3)):
+    """Hint for the next link from the end of the player's chain: 1 the kind
+    of link, 2 the kind of person or organization, 3 the name."""
+    if _demo_rate_limited(request, "path"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    puz, err = await _puzzle_get(day)
+    if err:
+        return err
+    a = _puzzle_node(frm)
+    if not a or not (a == puz["a_node"] or _puzzle_pickable(a)):
+        return JSONResponse(status_code=400, content={"error": "bad_from"})
+    nxt = await asyncio.get_event_loop().run_in_executor(None, _puzzle_next_step, puz, a)
+    if not nxt:
+        return {"level": level, "kind": "stuck", "text": "There's no public route from here. Try undoing a link or two."}
+    if level == 1:
+        return {"level": 1, "kind": "relation", "relation": nxt["relation"]}
+    if level == 2:
+        person = (nxt["node"] or "").lower() in _load_demo_verified()
+        return {"level": 2, "kind": "sector", "text": _puzzle.sector(nxt["label"], person)}
+    return {"level": 3, "kind": "name", "text": nxt["label"]}
+
+
+@app.get("/api/demo/puzzle/answer")
+async def puzzle_answer(request: Request, day: str = Query(..., max_length=10)):
+    """The known chain, for the end screen."""
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    puz, err = await _puzzle_get(day)
+    return err or _puzzle.answer_view(puz)
 
 
 @app.get("/api/demo/puzzle/done")
-async def puzzle_done(request: Request, day: str = Query(..., max_length=10), score: int = Query(..., ge=0, le=10),
-                      of: int = Query(..., ge=0, le=10)):
+async def puzzle_done(request: Request, day: str = Query(..., max_length=10), solved: int = Query(0, ge=0, le=1),
+                      links: int = Query(0, ge=0, le=50), par: int = Query(0, ge=0, le=20),
+                      hints: int = Query(0, ge=0, le=10), wrong: int = Query(0, ge=0, le=20),
+                      points: int = Query(0, ge=0, le=1000)):
     if _demo_rate_limited(request, "search"):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
     _log_anonymous_event(getattr(request.state, "session_id", ""), "puzzle_done",
-                         {"day": day, "score": score, "of": of,
-                          "ref": (request.query_params.get("ref") or "")[:40]})
+                         {"day": day, "solved": solved, "links": links, "par": par, "hints": hints,
+                          "wrong": wrong, "points": points, "ref": (request.query_params.get("ref") or "")[:40]})
     return {"ok": True}
+
+
+@app.get("/api/admin/puzzle/preview")
+async def puzzle_preview(request: Request, days: int = Query(7, ge=1, le=14)):
+    """The coming days' puzzles with their answers, to check by hand (spec)."""
+    denied = _require_admin(request)
+    if denied:
+        return denied
+    if not _graph_backend_ready():
+        return JSONResponse(status_code=503, content={"error": "warming_up"})
+    start = _puzzle.today()
+    out = []
+    for k in range(days):
+        d = start + timedelta(days=k)
+        puz = await asyncio.get_event_loop().run_in_executor(None, _puzzle_for, d)
+        out.append({"day": d.isoformat(), "weekday": d.strftime("%A"), "target_par": _puzzle.target_par(d),
+                    "puzzle": puz and {**_puzzle.public_view(puz), **_puzzle.answer_view(puz)}})
+    return out
 
 
 # --- My links: each user's private/public links (private-service spec, 2026-10-06) ---
