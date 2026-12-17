@@ -16,7 +16,8 @@ def test_welcome_on_hooconnex(client):
     assert "million" in body
     assert 'href="/demo?ref=landing"' in body
     assert 'href="/request-access?from=landing"' not in body  # 2026-12-14: no access request on the landing page
-    assert 'signin=1' not in body and 'puzzle' not in body  # 2026-12-14: no sign-in or puzzle links on the landing page
+    assert 'puzzle' not in body  # 2026-12-14: no puzzle link on the landing page
+    assert body.count('href="/?signin=1"') == 1  # 2026-12-17: one header "Sign in" link, so approved users can get in
     assert "sixdegrees" not in body.lower()
 
 

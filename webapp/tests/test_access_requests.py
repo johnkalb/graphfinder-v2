@@ -417,3 +417,15 @@ def test_hooconnex_page_waitlists_when_auto_approve_off(client, monkeypatch):
 def test_demo_result_carries_target_name_to_signup(client):
     page = client.get("/demo").text
     assert "Get your own map" in page and '"&to=" + encodeURIComponent(to)' in page
+
+
+def test_approval_email_links_past_the_welcome_redirect():
+    """hooconnex.com/ sends signed-out visitors to /welcome, so the approval
+    email must link to /?signin=1 (2026-12-17: a new user saw only the demo)."""
+    import pathfinder
+    with patch("pathfinder.send_email", return_value={"success": True}) as send:
+        pathfinder._send_access_approved_email("new.user@example.com", "hooconnex.com")
+        pathfinder._send_access_approved_email("new.user@example.com", "sixdegrees.net")
+    hoo, six = send.call_args_list
+    assert "https://hooconnex.com/?signin=1" in hoo.args[2] and "https://hooconnex.com/?signin=1" in hoo.args[3]
+    assert "https://sixdegrees.net/" in six.args[2] and "?signin=1" not in six.args[2]

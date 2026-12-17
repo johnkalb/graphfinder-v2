@@ -4136,7 +4136,9 @@ def _access_request_site(item) -> str:
 
 def _send_access_approved_email(email: str, site: str) -> dict:
     """Tell the requester they're in, with the link to the site they asked for."""
-    url = f"https://{site}/"
+    # hooconnex.com/ sends visitors without a session to the public /welcome
+    # page (Cloudflare redirect rule); ?signin=1 skips it and opens the sign-in.
+    url = f"https://{site}/?signin=1" if site == "hooconnex.com" else f"https://{site}/"
     subject = f"You're approved for {site}"
     html_body = (f"<p>Your request for access to <strong>{site}</strong> has been approved.</p>"
                  f"<p>Sign in at <a href=\"{url}\">{url}</a> with this email address ({html.escape(email)}). "
