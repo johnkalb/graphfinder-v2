@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How close are you? · hooconnex</title>
+<meta name="description" content="Name a place you've worked or studied and see how many steps you are from famous people, traced through public records. Free, no sign-up.">
+<meta property="og:title" content="How many steps are you from __TARGETS__?">
+<meta property="og:description" content="Name a place you've worked or studied. hooconnex traces your path through public records. Free, no sign-up.">
+__TURNSTILE_SCRIPT__
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --gold:#e3b341; --ok:#3fb950; --err:#f85149; --chip:#21262d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --gold:#9a6700; --ok:#1a7f37; --err:#cf222e; --chip:#eaeef2; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  main { max-width:600px; margin:0 auto; padding:28px 16px 64px; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1.5rem; font-size:.95rem; }
+  .topbar a { color:var(--accent); text-decoration:none; }
+  h1 { font-size:1.75rem; line-height:1.25; margin:0 0 .6rem; }
+  p.lead { color:var(--muted); margin:0 0 1.25rem; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; margin:0 0 1rem; }
+  label { display:block; font-weight:600; margin:0 0 .3rem; font-size:.95rem; }
+  label small { font-weight:400; color:var(--muted); }
+  .field { position:relative; margin:0 0 1rem; }
+  input { width:100%; padding:.7rem .75rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  input.picked { border-color:var(--ok); }
+  ul.sugg { position:absolute; z-index:5; left:0; right:0; top:100%; margin:2px 0 0; padding:0; list-style:none; background:var(--panel); border:1px solid var(--border); border-radius:6px; max-height:300px; overflow:auto; box-shadow:0 6px 18px rgba(0,0,0,.25); }
+  ul.sugg li { padding:.6rem .75rem; cursor:pointer; border-top:1px solid var(--border); }
+  ul.sugg li:first-child { border-top:0; }
+  ul.sugg li.active, ul.sugg li:hover { background:var(--chip); }
+  ul.sugg li.none { color:var(--muted); cursor:default; }
+  button, a.btn { display:block; width:100%; padding:.8rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; text-align:center; text-decoration:none; }
+  button:disabled { opacity:.6; cursor:default; }
+  #status { margin:.25rem 0 1rem; min-height:1.5em; color:var(--muted); }
+  #status.err { color:var(--err); }
+  .summary { font-size:1.15rem; font-weight:600; margin:.25rem 0 1rem; }
+  .card h2 { font-size:1.1rem; margin:0 0 .75rem; display:flex; justify-content:space-between; gap:.5rem; }
+  .card h2 .n { color:var(--gold); white-space:nowrap; }
+  ol.chain { list-style:none; margin:0; padding:0; }
+  ol.chain li.node { padding:.45rem .7rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); font-weight:600; }
+  ol.chain li.node.you { border-color:var(--gold); color:var(--gold); }
+  ol.chain li.node.end { border-color:var(--accent); }
+  ol.chain li.node.private { font-weight:400; font-style:italic; color:var(--muted); }
+  ol.chain li.rel { padding:.2rem 0 .2rem 1.1rem; color:var(--muted); font-size:.85rem; }
+  ol.chain li.rel::before { content:"↓ "; }
+  .note { color:var(--muted); font-size:.88rem; margin:.25rem 0 1.25rem; }
+  .signup h2 { font-size:1.25rem; margin:0 0 .4rem; }
+  .signup p { margin:0 0 .9rem; color:var(--muted); }
+  .signup input { margin:0 0 1rem; }
+  .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .cf-turnstile { margin:0 0 1rem; }
+  .result { margin-top:.75rem; min-height:1.4em; }
+  .result.ok { color:var(--ok); font-weight:600; } .result.err { color:var(--err); }
+  details.kmp { margin-top:1rem; }
+  details.kmp summary { color:var(--accent); cursor:pointer; }
+  details.kmp form { margin-top:.75rem; }
+  footer { margin-top:1.5rem; color:var(--muted); font-size:.85rem; }
+  [hidden] { display:none !important; }
+</style></head>
+<body><main>
+  <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/?signin=1">Sign in</a></div>
+  <h1>How many steps are you from __TARGETS__?</h1>
+  <p class="lead">Name a place you've worked or studied: any company, college or organization. We'll trace your path through __NODES__ people and organizations in public records. Free, no sign-up.</p>
+
+  <div class="panel" id="ask">
+    <div class="field">
+      <label for="p1">A place you worked or studied</label>
+      <input id="p1" autocomplete="off" placeholder="e.g. Ohio State University or Target" maxlength="100">
+      <ul class="sugg" id="p1-sugg" hidden></ul>
+    </div>
+    <div class="field">
+      <label for="p2">Another one <small>(optional)</small></label>
+      <input id="p2" autocomplete="off" placeholder="e.g. a past employer or another school" maxlength="100">
+      <ul class="sugg" id="p2-sugg" hidden></ul>
+    </div>
+    <button id="go" type="button">Show my map</button>
+  </div>
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <div id="results" hidden>
+    <p class="summary" id="summary"></p>
+    <div id="cards"></div>
+    <p class="note" id="note"></p>
+
+    <div class="panel signup" id="signup">
+      <h2>Save your map and search anyone</h2>
+      <p>See your path to the person <em>you</em> need to reach, and who along the way could introduce you. Free during the beta. You're in right away, and we'll email you a sign-in link.</p>
+      <form id="f" novalidate>
+        <label for="email">Your email</label>
+        <input id="email" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
+        <div class="hp" aria-hidden="true"><label for="website">Website</label><input id="website" type="text" tabindex="-1" autocomplete="off"></div>
+        __TURNSTILE_WIDGET__
+        <button id="submit" type="submit">Save my map</button>
+        <div class="result" id="result" role="status" aria-live="polite"></div>
+      </form>
+      <details class="kmp">
+        <summary>Not ready? Keep me posted</summary>
+        <form id="kf" novalidate>
+          <input id="kemail" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
+          <div class="hp" aria-hidden="true"><input id="kwebsite" type="text" tabindex="-1" autocomplete="off"></div>
+          <button type="submit">Keep me posted</button>
+          <div class="result" id="kresult" role="status" aria-live="polite"></div>
+        </form>
+      </details>
+    </div>
+    <p><a href="#ask" id="again">Try other places</a></p>
+  </div>
+  <footer>Your places are used only to draw this map. They aren't saved to any account unless you sign up.</footer>
+</main>
+<script>
+const REL = {
+  FAMILY: "family", FRIEND: "friends or partners", COMMUNICATED: "communicated", CO_EXECUTIVE: "executive role",
+  CO_DIRECTOR: "board", CO_OFFICER: "officers together", EMPLOYMENT: "employment", TRAVEL_MET: "met or travelled together",
+  ADVISORY: "advisory role", MEMBERSHIP: "membership", EDUCATION: "school", DONATION: "political donation",
+  FINANCIAL: "financial tie", LOBBYING: "lobbying", STAFF_AIDE: "staff", PUBLIC_OFFICE: "public office",
+  FELLOW_OFFICEHOLDER: "served together", SEC_INSIDER: "company insider", NEWS_COMENTION: "named together in news",
+  CO_OCCURS_DOC: "named together in documents", WEAK_SOCIAL: "social tie", SAME_ORG_OVERLAP: "same organization",
+  SAME_SCHOOL_OVERLAP: "same school", CO_INVENTOR: "co-inventors", PATENT_ASSIGNED_TO: "patent",
+  CREATIVE_COLLAB: "worked on the same production", AWARD: "award", SELF_ATTESTED: "self-reported", LINKEDIN: "professional", OTHER: "linked in records"
+};
+const rel = (r) => REL[r] || (r || "linked in records").toLowerCase().replace(/_/g, " ");
+const params = new URLSearchParams(location.search);
+const ref = (params.get("ref") || params.get("utm_source") || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 30);
+const event = (e) => fetch(`/api/demo/map/event?e=${e}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+const chosen = { p1: null, p2: null };
+let shownPlaces = [];
+
+function setupField(id) {
+  const input = document.getElementById(id), list = document.getElementById(id + "-sugg");
+  let timer = null, items = [], active = -1, seq = 0;
+  const close = () => { list.hidden = true; active = -1; };
+  const pick = (it) => { input.value = it.label; chosen[id] = it.name; input.classList.add("picked"); close(); };
+  input.addEventListener("input", () => {
+    chosen[id] = null; input.classList.remove("picked"); clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      const mine = ++seq;
+      const r = await fetch("/api/demo/map/places?q=" + encodeURIComponent(q)).catch(() => null);
+      if (mine !== seq) return;
+      items = r && r.ok ? await r.json().catch(() => []) : [];
+      list.innerHTML = "";
+      if (!items.length) {
+        const li = document.createElement("li"); li.className = "none";
+        li.textContent = r && r.status === 503 ? "Just updated, loading… try again in a minute." : "No match yet. Try the full name, or another place.";
+        list.appendChild(li);
+      }
+      items.forEach((it) => {
+        const li = document.createElement("li"); li.textContent = it.label;
+        li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(it); });
+        list.appendChild(li);
+      });
+      list.hidden = false;
+    }, 220);
+  });
+  input.addEventListener("keydown", (e) => {
+    const lis = [...list.querySelectorAll("li:not(.none)")];
+    if (list.hidden || !lis.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); active = (active + (e.key === "ArrowDown" ? 1 : lis.length - 1)) % lis.length;
+      lis.forEach((li, i) => li.classList.toggle("active", i === active));
+    } else if (e.key === "Enter") { e.preventDefault(); pick(items[active >= 0 ? active : 0]); }
+    else if (e.key === "Escape") close();
+  });
+  input.addEventListener("blur", close);
+}
+setupField("p1"); setupField("p2");
+
+function status(t, err) { const s = document.getElementById("status"); s.textContent = t; s.className = err ? "err" : ""; }
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+async function run() {
+  const go = document.getElementById("go");
+  const typed = ["p1", "p2"].filter((id) => document.getElementById(id).value.trim());
+  const places = ["p1", "p2"].map((id) => chosen[id]).filter(Boolean);
+  if (!places.length || typed.some((id) => !chosen[id])) {
+    const bad = typed.find((id) => !chosen[id]) || "p1";
+    status("Pick each place from the list that appears as you type.", true);
+    document.getElementById(bad).focus(); return;
+  }
+  go.disabled = true; go.textContent = "Tracing your paths…";
+  status("Searching __NODES__ people and organizations. This takes a few seconds…");
+  document.getElementById("results").hidden = true;
+  try {
+    const qs = places.map((p) => "place=" + encodeURIComponent(p)).join("&");
+    const r = await fetch(`/api/demo/map?${qs}&ref=${encodeURIComponent(ref)}`);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 429) return status("You've reached the hourly limit for free maps. Sign up below for unlimited searches.", true);
+    if (r.status === 503) return status("We just updated the map, and it's still loading. Try again in a minute.", true);
+    if (!r.ok) return status(d.detail || "Something went wrong. Please try again.", true);
+    show(d);
+  } catch (e) { status("Network error. Please try again.", true); }
+  finally { go.disabled = false; go.textContent = "Show my map"; }
+}
+document.getElementById("go").addEventListener("click", run);
+
+function show(d) {
+  status("");
+  shownPlaces = d.places || [];
+  const found = d.maps.filter((m) => m.steps);
+  const cards = document.getElementById("cards"); cards.innerHTML = "";
+  if (!found.length) {
+    status("We couldn't trace a path from there yet. Try a bigger employer or a college you attended.", true); return;
+  }
+  document.getElementById("summary").textContent = "You're " + found.map((m, i) =>
+    (i === 0 ? m.steps + " steps from " : (i === found.length - 1 ? "and " : "") + m.steps + " from ") + m.target).join(", ") + ".";
+  d.maps.forEach((m) => {
+    const card = el("div", "panel card");
+    const h = el("h2"); h.append(el("span", "", m.target), el("span", "n", m.steps ? m.steps + " steps" : "no path yet"));
+    card.appendChild(h);
+    if (m.steps) {
+      const ol = el("ol", "chain");
+      ol.append(el("li", "node you", "You"), el("li", "rel", "worked or studied at"));
+      m.path.forEach((s, j) => {
+        const last = j === m.path.length - 1;
+        ol.appendChild(el("li", "node" + (s.private ? " private" : "") + (last ? " end" : ""), j === 0 ? "People at " + s.label : s.label));
+        if (!last) ol.appendChild(el("li", "rel", rel(s.relation)));
+      });
+      card.appendChild(ol);
+    }
+    cards.appendChild(card);
+  });
+  document.getElementById("note").textContent = "The first link is everyone who was at " + shownPlaces.join(" or ") +
+    ", not one person you know. Sign up and add your own contacts to find paths through people you actually know.";
+  const res = document.getElementById("results"); res.hidden = false;
+  res.scrollIntoView({ behavior: "smooth", block: "start" });
+  event("map_shown");
+}
+
+const note = () => ("[via map" + (ref ? "-" + ref : "") + "] [places " + shownPlaces.join("; ") + "]").slice(0, 900);
+let opened = false;
+document.getElementById("email").addEventListener("focus", () => { if (!opened) { opened = true; event("signup_open"); } });
+document.getElementById("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const out = document.getElementById("result"), btn = document.getElementById("submit");
+  const email = document.getElementById("email").value.trim();
+  if (!email || !email.includes("@")) { out.className = "result err"; out.textContent = "Please enter a valid email address."; return; }
+  const tsEl = document.querySelector('#f [name="cf-turnstile-response"]');
+  btn.disabled = true; out.className = "result"; out.textContent = "Sending…";
+  try {
+    const r = await fetch("/request-access/submit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, handle: null, note: note(), website: document.getElementById("website").value || null,
+                             turnstile_token: tsEl ? tsEl.value : null }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.success) { out.className = "result ok"; out.textContent = d.message; event("signup_sent"); }
+    else { out.className = "result err"; out.textContent = d.error || "Something went wrong. Please try again later.";
+           if (window.turnstile) window.turnstile.reset(); btn.disabled = false; }
+  } catch (e) { out.className = "result err"; out.textContent = "Network error. Please try again."; btn.disabled = false; }
+});
+document.getElementById("kf").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const out = document.getElementById("kresult"), email = document.getElementById("kemail").value.trim();
+  if (!email || !email.includes("@")) { out.className = "result err"; out.textContent = "Please enter a valid email address."; return; }
+  try {
+    const r = await fetch("/request-access/updates", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, source: "map" + (ref ? "-" + ref : ""), website: document.getElementById("kwebsite").value || null }) });
+    const d = await r.json().catch(() => ({}));
+    out.className = "result " + (r.ok && d.success ? "ok" : "err"); out.textContent = d.message || d.error || "Something went wrong.";
+    if (r.ok && d.success) event("updates_sent");
+  } catch (e) { out.className = "result err"; out.textContent = "Network error. Please try again."; }
+});
+document.getElementById("again").addEventListener("click", (e) => {
+  e.preventDefault(); document.getElementById("ask").scrollIntoView({ behavior: "smooth", block: "start" }); document.getElementById("p1").focus();
+});
+</script>
+</body></html>

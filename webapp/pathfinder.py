@@ -5331,6 +5331,206 @@ async def puzzle_leaderboard(request: Request, day: str = Query("", max_length=1
                          for r in alltime]}
 
 
+# --- "Find your map" (/demo/map, 2026-12-19) ---------------------------------
+# A free look before any sign-up: the visitor names up to two places they
+# worked or studied (any organization or school) and sees how many steps they
+# are from three well-known people, with the path. The first link is "people
+# at <place>", not a person: being at Google doesn't mean knowing its board.
+# Public like /demo and the puzzle: page under /demo/, API under /api/demo/.
+# Paths skip the puzzle's AVOID names and the biggest political hubs, prefer
+# go-betweens who aren't political, then fewer private people, then shorter.
+# Chosen 2026-12-19 from 13 names over 15 common employers and colleges: the
+# shortest paths with the fewest private go-betweens, across fields (Taylor
+# Swift's ran 5-6 links through a "James Taylor" namesake).
+_MAP_TARGETS = ["Oprah Winfrey", "Tom Hanks", "Bill Gates"]
+_MAP_SKIP_HUBS = ["Barack Obama", "Donald Trump", "Joe Biden", "Kamala Harris", "Hillary Clinton",
+                  "Mitt Romney", "Michelle Obama", "Bill Clinton"]
+_MAP_ORG_JUNK = re.compile(r"\b(pac|netpac|political|committee|for congress|for senate|for president|"
+                           r"victory|campaign|for governor|for mayor|licensing|intellectual property|"
+                           r"apollo|ip holdings?)\b", re.I)
+_MAP_MIN_DEGREE = 5
+_map_cache = {}               # (place node, target node) -> collapsed path or None
+_MAP_CACHE_MAX = 20_000
+_map_exclude_nodes = None
+_map_threads = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="demo-map")
+
+
+def _map_place_ok(node, verified=None):
+    """An organization or school a visitor may pick: in the graph, not a
+    person (public or private), not an org period node, not a campaign or
+    political committee."""
+    if not node or node not in (_igraph_name_to_idx or {}):
+        return False
+    if " (in " in node or " (classes of " in node:
+        return False
+    verified = verified if verified is not None else _load_demo_verified()
+    if node.lower() in verified or _person_namesake(node):
+        return False
+    if _looks_like_person(node) and not _ORG_JOINERS.search(node):
+        return False
+    return not (_MAP_ORG_JUNK.search(node) or _POLITICAL_NAME.search(node))
+
+
+def _map_exclude():
+    global _map_exclude_nodes
+    if _map_exclude_nodes is None:
+        names = list(_puzzle.AVOID) + _MAP_SKIP_HUBS
+        _map_exclude_nodes = sorted({n for n in (_puzzle_node(x) for x in names) if n})
+    return _map_exclude_nodes
+
+
+def _map_targets():
+    return [n for n in (_puzzle_node(t) for t in _MAP_TARGETS) if n]
+
+
+def _map_route(place, target):
+    """Best public-safe path place -> target (collapsed, private people
+    redacted), or None. Cached: the same big employers and schools repeat."""
+    key = (place, target)
+    if key in _map_cache:
+        return _map_cache[key]
+    try:
+        paths = _puzzle_paths(place, target, exclude=_map_exclude(), k=3)
+    except Exception:
+        logger.exception("demo map: path %s -> %s failed", place, target)
+        return None                                   # not cached: may work next time
+
+    def rank(p):
+        middle = p[1:-1]
+        political = any(s.get("node") and _puzzle_political(s["node"]) for s in middle)
+        return (political, len(p), sum(1 for s in middle if s.get("private")))
+    best = min(paths, key=rank) if paths else None
+    if len(_map_cache) >= _MAP_CACHE_MAX:
+        _map_cache.clear()
+    _map_cache[key] = best
+    return best
+
+
+def _map_compute(places):
+    """[{target, steps, via, path}] for each map target, best place first."""
+    targets = _map_targets()
+    jobs = {(p, t): _map_threads.submit(_map_route, p, t) for p in places for t in targets}
+    out = []
+    for t in targets:
+        found = []
+        for p in places:
+            try:
+                path = jobs[(p, t)].result(timeout=120)
+            except Exception:
+                logger.exception("demo map: route failed")
+                path = None
+            if path:
+                found.append((len(path), p, path))
+        if not found:
+            out.append({"target": _get_label(t) or t, "steps": None, "via": None, "path": []})
+            continue
+        _, place, path = min(found, key=lambda x: x[0])
+        out.append({"target": _get_label(t) or t, "via": _puzzle.clean(_get_label(place) or place),
+                    "steps": len(path),            # "you -> people at the place" is the first step
+                    "path": [{"label": s["label"], "private": s["private"], "relation": s.get("relation")}
+                             for s in path]})
+    return out
+
+
+@app.get("/demo/map", response_class=HTMLResponse)
+async def map_page(request: Request):
+    try:
+        page = Path(__file__).with_name("map.html").read_text(encoding="utf-8")
+    except Exception:
+        logger.exception("map page failed to load")
+        return HTMLResponse("<h1>Map unavailable</h1>", status_code=500)
+    if not _is_hooconnex(request):
+        page = page.replace("hooconnex.com", "sixdegrees.net").replace("hooconnex", "sixdegrees")
+    site_key = os.environ.get("TURNSTILE_SITE_KEY")
+    if site_key:
+        page = page.replace("__TURNSTILE_SCRIPT__",
+                            '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>')
+        page = page.replace("__TURNSTILE_WIDGET__", f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>')
+    else:
+        page = page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
+    page = page.replace("__TARGETS__", html.escape(", ".join(_MAP_TARGETS[:-1]) + " and " + _MAP_TARGETS[-1]))
+    page = page.replace("__NODES__", _graph_size_words()[1])
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map_view",
+                         {"ref": (request.query_params.get("ref") or "")[:40]})
+    return HTMLResponse(_with_web_analytics(page, request), headers={"Cache-Control": "no-cache"})
+
+
+def _map_place_candidates(q, limit=300):
+    """Names to consider for the place box: the shared search's matches, plus
+    every name that starts with the query. The shared search fills its page
+    with people and small namesakes, so "target" alone never reached Target
+    Corporation (local check 2026-12-19)."""
+    out = [e["canonical"] for e in _find_entry(q.strip())[:40]]
+    ql = re.sub(r"\s+", " ", q.lower()).strip()
+    if _search_canon_keys:
+        lo = bisect.bisect_left(_search_canon_keys, ql)
+        hi = bisect.bisect_left(_search_canon_keys, ql + "￿")
+        out += [_search_index[i]["canonical"] for i in _search_canon_refs[lo:min(hi, lo + limit)]]
+    return out
+
+
+@app.get("/api/demo/map/places")
+async def map_places(request: Request, q: str = Query(default="", max_length=100)):
+    """Autocomplete: organizations and schools only, best connected first."""
+    if not q or len(q.strip()) < 2:
+        return []
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    if not _graph_backend_ready():
+        return JSONResponse(status_code=503, content={"error": "warming_up"})
+    verified = _load_demo_verified()
+    seen, out = set(), []
+    for name in _map_place_candidates(q):
+        node = name if name in _igraph_name_to_idx else _resolve_name(name)
+        if node in seen or not _map_place_ok(node, verified):
+            continue
+        seen.add(node)
+        deg = _igraph_graph.degree(_igraph_name_to_idx[node])
+        if deg >= _MAP_MIN_DEGREE:
+            out.append({"name": node, "label": _puzzle.clean(_get_label(node) or node), "degree": deg})
+    out.sort(key=lambda x: -x["degree"])
+    return [{"name": x["name"], "label": x["label"]} for x in out[:8]]
+
+
+@app.get("/api/demo/map")
+async def map_result(request: Request, place: List[str] = Query(default=[])):
+    places = []
+    for p in place[:2]:
+        p = (p or "").strip()[:300]
+        node = p if p in (_igraph_name_to_idx or {}) else (_resolve_name(p) if p else None)
+        if node and node not in places:
+            places.append(node)
+    if not _graph_backend_ready():
+        return JSONResponse(status_code=503, content={"error": "warming_up"})
+    verified = _load_demo_verified()
+    if not places or not all(_map_place_ok(p, verified) for p in places):
+        return JSONResponse(status_code=400, content={"error": "pick_from_list",
+                            "detail": "Pick each place from the suggestions."})
+    if _demo_rate_limited(request, "path"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    loop = asyncio.get_running_loop()
+    maps = await loop.run_in_executor(None, _map_compute, places)
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map",
+                         {"places": places, "steps": [m["steps"] for m in maps],
+                          "ref": (request.query_params.get("ref") or "")[:40]})
+    return {"places": [_puzzle.clean(_get_label(p) or p) for p in places], "maps": maps}
+
+
+_MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share"}
+
+
+@app.get("/api/demo/map/event")
+async def map_event(request: Request, e: str = Query(default="", max_length=20),
+                    ref: str = Query(default="", max_length=40)):
+    """Funnel steps the page reports (no personal data)."""
+    if e not in _MAP_EVENTS:
+        return JSONResponse(status_code=400, content={"error": "unknown_event"})
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map_" + e, {"ref": ref[:40]})
+    return {"ok": True}
+
+
 @app.get("/api/admin/puzzle/preview")
 async def puzzle_preview(request: Request, days: int = Query(7, ge=1, le=14)):
     """The coming days' puzzles with their answers, to check by hand (spec)."""
