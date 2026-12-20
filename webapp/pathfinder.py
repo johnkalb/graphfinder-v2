@@ -4427,11 +4427,23 @@ async def demo_page(request: Request):
                              ('<div class="topbar"><span></span>', '<div class="topbar"><a href="/welcome" '
                                               'style="color:var(--accent);text-decoration:none">&larr; hooconnex</a>')):
                 page = page.replace(old, new)
+        page = _with_turnstile(page)
         page = _with_web_analytics(page, request)
         return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
     except Exception:
         logger.exception("demo page failed to load")
         return HTMLResponse("<h1>Demo unavailable</h1>", status_code=500)
+
+
+def _with_turnstile(page: str) -> str:
+    """Fill the __TURNSTILE_SCRIPT__ / __TURNSTILE_WIDGET__ placeholders (empty without a site key)."""
+    site_key = os.environ.get("TURNSTILE_SITE_KEY")
+    if not site_key:
+        return page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
+    return (page.replace("__TURNSTILE_SCRIPT__",
+                         '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>')
+                .replace("__TURNSTILE_WIDGET__",
+                         f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>'))
 
 
 # Public hooconnex landing page (2026-11-11). Cloudflare: a Bypass app covers
@@ -4989,6 +5001,7 @@ async def puzzle_page(request: Request):
         return HTMLResponse("<h1>Puzzle unavailable</h1>", status_code=500)
     if not _is_hooconnex(request):
         page = page.replace("hooconnex", "sixdegrees")
+    page = _with_turnstile(page)
     page = _with_web_analytics(page, request)
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
@@ -5516,7 +5529,9 @@ async def map_result(request: Request, place: List[str] = Query(default=[])):
     return {"places": [_puzzle.clean(_get_label(p) or p) for p in places], "maps": maps}
 
 
-_MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share"}
+_MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share",
+               # inline sign-up on /demo and /demo/puzzle (2026-12-20); logged under their own names
+               "demo_signup_open", "demo_signup_sent", "puzzle_signup_open", "puzzle_signup_sent"}
 
 
 @app.get("/api/demo/map/event")
@@ -5527,7 +5542,8 @@ async def map_event(request: Request, e: str = Query(default="", max_length=20),
         return JSONResponse(status_code=400, content={"error": "unknown_event"})
     if _demo_rate_limited(request, "search"):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
-    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map_" + e, {"ref": ref[:40]})
+    name = e if e.startswith(("demo_", "puzzle_")) else "demo_map_" + e
+    _log_anonymous_event(getattr(request.state, "session_id", ""), name, {"ref": ref[:40]})
     return {"ok": True}
 
 

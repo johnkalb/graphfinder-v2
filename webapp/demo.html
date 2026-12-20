@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sixdegrees.net demo</title>
+__TURNSTILE_SCRIPT__
 <meta name="description" content="How are two public figures connected? Trace the path through boards, donations, filings, court records and news.">
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --err:#f85149; --chip:#21262d; }
@@ -39,6 +40,7 @@
   a.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--accent); padding:.4rem .8rem; font-size:.9rem; }
   .exlabel { margin:0 0 .3rem; font-size:.85rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
   .again { margin:.6rem 0 0; font-size:.9rem; }
+  .again a { color:var(--accent); }
   .adnote { margin:0 0 1.25rem; padding:.8rem 1rem; border-left:3px solid var(--accent); background:var(--panel); border-radius:6px; }
   .after { margin:1rem 0 0; text-align:center; }
   .after p { margin:0 0 .7rem; }
@@ -49,6 +51,16 @@
   .kmp button { padding:.55rem 1rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
   .kmp .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
   .kmp-msg { margin:.45rem 0 0; font-size:.9rem; min-height:1.2em; }
+  .su { margin:1rem 0 0; text-align:left; }
+  .su h3 { margin:0 0 .3rem; font-size:1.1rem; }
+  .su p.sub { margin:0 0 .8rem; color:var(--muted); font-size:.95rem; }
+  .su .kmp-row button { padding:.55rem 1rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .su .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .su .fine { margin:.5rem 0 0; font-size:.85rem; color:var(--muted); }
+  .su .fine a { color:var(--accent); }
+  .su .cf-turnstile { margin:.6rem 0 0; }
+  .su-msg { margin:.5rem 0 0; min-height:1.2em; font-size:.95rem; }
+  .su-msg.ok { color:#3fb950; } .su-msg.err { color:var(--err); }
   footer { margin-top:2rem; color:var(--muted); font-size:.85rem; }
 </style></head>
 <body><main>
@@ -81,6 +93,17 @@
 
   <div id="status" role="status" aria-live="polite"></div>
   <div id="results"></div>
+  <form class="su panel" id="su" novalidate hidden>
+    <h3>Get your own map, free during the beta</h3>
+    <p class="sub" id="su-sub">See the path from <b>you</b> to the person you want to reach: a funder, an employer, a board member.</p>
+    <div class="kmp-row"><input id="su-email" type="email" name="email" placeholder="Your email" autocomplete="email" required aria-label="Your email">
+      <button type="submit" id="su-btn">Get my map</button></div>
+    <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+    __TURNSTILE_WIDGET__
+    <p class="su-msg" role="status" id="su-msg"></p>
+    <p class="fine">Just your email to start. <a href="#kmp" class="kmp-jump">Not ready? Keep me posted instead.</a></p>
+  </form>
+  <div id="more"></div>
 
   <div class="cta panel">
     This demo covers about 270,000 verified public figures. The full sixdegrees graph maps 3.4 million people and
@@ -168,7 +191,7 @@ async function run(auto) {
     showStatus("Pick two names from the suggestions first.", true);
     document.getElementById(missing).focus(); return;
   }
-  out.innerHTML = "";
+  out.innerHTML = ""; document.getElementById("more").innerHTML = ""; document.getElementById("su").hidden = true;
   showStatus(auto ? "Loading an example…" : "Searching 3.4 million people and organizations…");
   go.classList.add("busy"); go.textContent = "Searching…";
   if (!auto) document.getElementById("status").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -197,17 +220,19 @@ async function run(auto) {
           ol.appendChild(rel);
         }
       });
-      box.appendChild(ol); out.appendChild(box);
-      if (i === 0) {
-        const after = document.createElement("div"); after.className = "after panel";
-        after.innerHTML = '<p>Want the path from <b>you</b> to the person you need to reach?</p><a class="btn" href="' + via(auto ? "example" : "result", auto ? "" : chosen.tgt).replace(/"/g, "&quot;") + '">Get your own map</a>'
-          + (auto ? '<p class="again"><a href="#src">Try two other names</a></p>' : '')
-          + '<p class="again"><a href="#kmp" class="kmp-jump">Not ready? Keep me posted</a></p>';
-        out.appendChild(after);
+      box.appendChild(ol);
+      if (i === 0 && auto) {
+        const ag = document.createElement("p"); ag.className = "again";
+        ag.innerHTML = '<a href="#src">Try two other names</a>'; box.appendChild(ag);
+        ag.firstChild.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("src").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("src").focus(); });
       }
+      (i === 0 ? out : document.getElementById("more")).appendChild(box);
     });
-    out.querySelectorAll(".kmp-jump").forEach(a => a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("kmp").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("kmp-email").focus(); }));
-    if (auto) { const a = out.querySelector(".again a:not(.kmp-jump)"); if (a) a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("src").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("src").focus(); }); }
+    suWhere = auto ? "example" : "result"; suTo = auto ? "" : chosen.tgt;
+    document.getElementById("su-sub").innerHTML = auto
+      ? "See the path from <b>you</b> to the person you want to reach: a funder, an employer, a board member."
+      : "See the path from <b>you</b> to " + chosen.tgt.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]) + ", or to anyone else you want to reach.";
+    document.getElementById("su").hidden = false;
     out.firstElementChild.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { showStatus("Network error. Please try again.", true); }
   finally { go.classList.remove("busy"); go.textContent = "Find the connection"; }
@@ -229,6 +254,26 @@ document.getElementById("kmp").addEventListener("submit", async (e) => {
     if (r.ok && d.success) { f.querySelector(".kmp-row").hidden = true; msg.textContent = d.message; }
     else { msg.textContent = d.error || "Something went wrong. Please try again."; btn.disabled = false; }
   } catch { msg.textContent = "Something went wrong. Please try again."; btn.disabled = false; }
+});
+// Inline sign-up under the first path (2026-12-20): ad visitors reached /request-access but never submitted.
+let suWhere = "example", suTo = "", suOpened = false;
+const track = (e) => fetch("/api/demo/map/event?e=" + e + "&ref=" + encodeURIComponent(ref)).catch(() => {});
+document.querySelectorAll(".kmp-jump").forEach(a => a.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("kmp").scrollIntoView({ behavior: "smooth", block: "center" }); document.getElementById("kmp-email").focus(); }));
+document.getElementById("su-email").addEventListener("focus", () => { if (!suOpened) { suOpened = true; track("demo_signup_open"); } });
+document.getElementById("su").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = document.getElementById("su-msg"), btn = document.getElementById("su-btn"), email = f.email.value.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "su-msg err"; msg.textContent = "Please enter a valid email address."; return; }
+  const ts = f.querySelector('[name="cf-turnstile-response"]');
+  btn.disabled = true; msg.className = "su-msg"; msg.textContent = "Sending…";
+  const note = ("[via demo-" + suWhere + (refTag ? "-" + refTag : "") + "]" + (suTo ? " [to " + suTo + "]" : "")).slice(0, 900);
+  try {
+    const r = await fetch("/request-access/submit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, handle: null, note, website: f.website.value || null, turnstile_token: ts ? ts.value : null }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.success) { f.querySelector(".kmp-row").hidden = true; msg.className = "su-msg ok"; msg.textContent = d.message; track("demo_signup_sent"); }
+    else { msg.className = "su-msg err"; msg.textContent = d.error || "Something went wrong. Please try again."; if (window.turnstile) window.turnstile.reset(); btn.disabled = false; }
+  } catch { msg.className = "su-msg err"; msg.textContent = "Network error. Please try again."; btn.disabled = false; }
 });
 // Show a finished path on arrival (ad visitors left without searching). ?noauto=1 turns it off.
 if (!params.has("noauto")) { const b = document.querySelector(".examples button"); pickSrc(b.dataset.a); pickTgt(b.dataset.b); run(true); }

@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Daily connection puzzle · hooconnex</title>
+__TURNSTILE_SCRIPT__
 <meta name="description" content="Two famous names, one chain of real-world ties. Build the chain link by link. A new puzzle every day.">
 <style>
   :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --err:#f85149; --ok:#3fb950; --chip:#21262d; --warn:#d29922; }
@@ -75,6 +76,15 @@
   .better label { display:grid; gap:.15rem; font-size:.82rem; color:var(--muted); }
   .better input, .better select, .better textarea { padding:.45rem .6rem; border-radius:6px; border:1px solid var(--border); background:var(--panel); color:var(--text); font:inherit; font-size:.9rem; }
   .better textarea { min-height:4.2rem; resize:vertical; }
+  .su { margin:1rem 0 0; padding:20px; border:1px solid var(--accent); border-radius:10px; background:var(--panel); }
+  .su h3 { margin:0 0 .3rem; font-size:1.1rem; }
+  .su p.sub2 { margin:0 0 .8rem; color:var(--muted); font-size:.95rem; }
+  .su .su-row { display:flex; gap:.5rem; }
+  .su .su-row input { flex:1; min-width:0; padding:.55rem .7rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  .su .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .su .cf-turnstile { margin:.6rem 0 0; }
+  .su-msg { margin:.5rem 0 0; min-height:1.2em; font-size:.95rem; }
+  .su-msg.ok { color:var(--ok); } .su-msg.err { color:var(--err); }
 </style></head>
 <body><main>
   <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/demo?from=puzzle">Try any two names</a></div>
@@ -102,6 +112,15 @@
     </div>
   </div>
   <div id="done"></div>
+  <form class="su" id="su" novalidate hidden>
+    <h3>Get your own map, free during the beta</h3>
+    <p class="sub2">With your own map, the chain starts from <b>you</b> and ends at the funder, employer or board member you want to reach. Signed-in players also go on the leaderboard.</p>
+    <div class="su-row"><input id="su-email" type="email" name="email" placeholder="Your email" autocomplete="email" required aria-label="Your email">
+      <button type="submit" class="btn" id="su-btn">Get my map</button></div>
+    <div class="hp" aria-hidden="true"><input type="text" name="website" tabindex="-1" autocomplete="off"></div>
+    __TURNSTILE_WIDGET__
+    <p class="su-msg" role="status" id="su-msg"></p>
+  </form>
   <section class="board" id="board" aria-live="polite">
     <h2>Leaderboard</h2>
     <div class="tabs"><button type="button" id="tab-today" class="on">Today</button><button type="button" id="tab-all">All time</button></div>
@@ -465,13 +484,9 @@ async function finish(solved, why, replay) {
       box.appendChild(ol);
     }
   } catch (e) {}
-  const pitch = el("p", "pitch");
-  pitch.append("With your own account, the chain starts from ", el("b", "", "you"),
-               " and ends at the funder, employer or board member you want to reach. ");
-  const a = el("a", "", "Get your own map"); a.href = "/request-access?from=puzzle" + (refTag ? "-" + refTag : "");
-  pitch.append(a, ". A new puzzle comes out every day at midnight Eastern.");
-  box.appendChild(pitch);
+  box.appendChild(el("p", "pitch", "A new puzzle comes out every day at midnight Eastern."));
   d.appendChild(box);
+  if (!(ME && ME.signed_in)) $("su").hidden = false;
   if (!replay) box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -549,6 +564,25 @@ async function load() {
   if (S.finished) return finish(S.solved, S.why, true);
   $("play").hidden = false;
 }
+// Inline sign-up after the result (2026-12-20): ad visitors reached /request-access but never submitted.
+let suOpened = false;
+const track = (e) => fetch("/api/demo/map/event?e=" + e + "&ref=" + encodeURIComponent(ref)).catch(() => {});
+$("su-email").addEventListener("focus", () => { if (!suOpened) { suOpened = true; track("puzzle_signup_open"); } });
+$("su").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target, msg = $("su-msg"), btn = $("su-btn"), email = f.email.value.trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "su-msg err"; msg.textContent = "Please enter a valid email address."; return; }
+  const ts = f.querySelector('[name="cf-turnstile-response"]');
+  btn.disabled = true; msg.className = "su-msg"; msg.textContent = "Sending…";
+  const note = "[via puzzle" + (refTag ? "-" + refTag : "") + "]" + (P ? " [puzzle #" + P.number + (S && S.solved ? " solved" : "") + "]" : "");
+  try {
+    const r = await fetch("/request-access/submit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, handle: null, note, website: f.website.value || null, turnstile_token: ts ? ts.value : null }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.success) { f.querySelector(".su-row").hidden = true; msg.className = "su-msg ok"; msg.textContent = d.message; track("puzzle_signup_sent"); }
+    else { msg.className = "su-msg err"; msg.textContent = d.error || "Something went wrong. Please try again."; if (window.turnstile) window.turnstile.reset(); btn.disabled = false; }
+  } catch { msg.className = "su-msg err"; msg.textContent = "Network error. Please try again."; btn.disabled = false; }
+});
 checkMe();
 loadBoard();
 load();
