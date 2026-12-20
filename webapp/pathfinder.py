@@ -5356,6 +5356,32 @@ async def puzzle_leaderboard(request: Request, day: str = Query("", max_length=1
 # shortest paths with the fewest private go-betweens, across fields (Taylor
 # Swift's ran 5-6 links through a "James Taylor" namesake).
 _MAP_TARGETS = ["Oprah Winfrey", "Tom Hanks", "Bill Gates"]
+# Newly elected officials a link may target instead (/demo/map?to=<name>, 2026-12-20): ads
+# about routes to people building new teams after the 2026 elections. Only names listed
+# here are accepted, each with its title and an example place for the first, finished map.
+_MAP_OFFICIALS = {
+    "Amy Acton": ("Governor-elect of Ohio", "Ohio State University"),
+    "Jocelyn Benson": ("Governor-elect of Michigan", "University of Michigan"),
+    "Tommy Tuberville": ("Governor-elect of Alabama", "Auburn University"),
+    "Marsha Blackburn": ("Governor-elect of Tennessee", "Vanderbilt University"),
+    "Deb Haaland": ("Governor-elect of New Mexico", "University of New Mexico"),
+    "Phil Weiser": ("Governor-elect of Colorado", "University of Colorado Boulder"),
+    "Alan Wilson": ("Governor-elect of South Carolina", "University of South Carolina"),
+    "David Crowley": ("Governor-elect of Wisconsin", "University of Wisconsin-Madison"),
+    "Helena Foulkes": ("Governor-elect of Rhode Island", "Brown University"),
+}
+
+
+def _map_official(name):
+    """(node, display name, title, example place node) for an allowed ?to= name, else None."""
+    for key, (title, example) in _MAP_OFFICIALS.items():
+        if (name or "").strip().lower() == key.lower():
+            node = _puzzle_node(key)
+            if not node:
+                return None
+            ex = example if example in (_igraph_name_to_idx or {}) else _resolve_name(example)
+            return node, key, title, (ex if _map_place_ok(ex) else None)
+    return None
 _MAP_SKIP_HUBS = ["Barack Obama", "Donald Trump", "Joe Biden", "Kamala Harris", "Hillary Clinton",
                   "Mitt Romney", "Michelle Obama", "Bill Clinton"]
 _MAP_ORG_JUNK = re.compile(r"\b(pac|netpac|political|committee|for congress|for senate|for president|"
@@ -5419,9 +5445,9 @@ def _map_route(place, target):
     return best
 
 
-def _map_compute(places):
+def _map_compute(places, targets=None):
     """[{target, steps, via, path}] for each map target, best place first."""
-    targets = _map_targets()
+    targets = targets or _map_targets()
     jobs = {(p, t): _map_threads.submit(_map_route, p, t) for p in places for t in targets}
     out = []
     for t in targets:
@@ -5461,7 +5487,16 @@ async def map_page(request: Request):
         page = page.replace("__TURNSTILE_WIDGET__", f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>')
     else:
         page = page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
-    page = page.replace("__TARGETS__", html.escape(", ".join(_MAP_TARGETS[:-1]) + " and " + _MAP_TARGETS[-1]))
+    official = _map_official(request.query_params.get("to")) if _graph_backend_ready() else None
+    if official:
+        _, who, title, example = official
+        page = page.replace("__TARGETS__", html.escape(f"{title.split(' of ')[0]} {who}"))
+        cfg = {"to": who, "title": title, "example": example,
+               "example_label": _puzzle.clean(_get_label(example) or example) if example else None}
+    else:
+        page = page.replace("__TARGETS__", html.escape(", ".join(_MAP_TARGETS[:-1]) + " and " + _MAP_TARGETS[-1]))
+        cfg = None
+    page = page.replace("__MAP_TO__", json.dumps(cfg).replace("<", "\\u003c"))
     page = page.replace("__NODES__", _graph_size_words()[1])
     _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map_view",
                          {"ref": (request.query_params.get("ref") or "")[:40]})
@@ -5506,7 +5541,8 @@ async def map_places(request: Request, q: str = Query(default="", max_length=100
 
 
 @app.get("/api/demo/map")
-async def map_result(request: Request, place: List[str] = Query(default=[])):
+async def map_result(request: Request, place: List[str] = Query(default=[]),
+                     to: str = Query(default="", max_length=100)):
     places = []
     for p in place[:2]:
         p = (p or "").strip()[:300]
@@ -5519,17 +5555,25 @@ async def map_result(request: Request, place: List[str] = Query(default=[])):
     if not places or not all(_map_place_ok(p, verified) for p in places):
         return JSONResponse(status_code=400, content={"error": "pick_from_list",
                             "detail": "Pick each place from the suggestions."})
+    targets = None
+    if to:
+        official = _map_official(to)
+        if not official:
+            return JSONResponse(status_code=400, content={"error": "unknown_target",
+                                "detail": "That person isn't available on this map."})
+        targets = [official[0]]
     if _demo_rate_limited(request, "path"):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
     loop = asyncio.get_running_loop()
-    maps = await loop.run_in_executor(None, _map_compute, places)
+    maps = await loop.run_in_executor(None, _map_compute, places, targets)
     _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_map",
-                         {"places": places, "steps": [m["steps"] for m in maps],
+                         {"places": places, "steps": [m["steps"] for m in maps], "to": to[:100],
+                          "example": request.query_params.get("example") == "1",
                           "ref": (request.query_params.get("ref") or "")[:40]})
     return {"places": [_puzzle.clean(_get_label(p) or p) for p in places], "maps": maps}
 
 
-_MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share",
+_MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share", "example_shown",
                # inline sign-up on /demo and /demo/puzzle (2026-12-20); logged under their own names
                "demo_signup_open", "demo_signup_sent", "puzzle_signup_open", "puzzle_signup_sent"}
 

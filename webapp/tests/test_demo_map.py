@@ -108,3 +108,38 @@ def test_map_results_are_cached(client):
 def test_funnel_events(client):
     assert client.get("/api/demo/map/event", params={"e": "map_shown", "ref": "fb-x"}).json() == {"ok": True}
     assert client.get("/api/demo/map/event", params={"e": "drop_tables"}).status_code == 400
+
+
+# --- a newly elected official as the target (?to=, 2026-12-20) ------------------------------
+@pytest.fixture
+def officials(monkeypatch):
+    monkeypatch.setattr(pf, "_MAP_OFFICIALS", {"Jeff Bezos": ("Governor-elect of Ohio", "Ohio State University")})
+
+
+def test_official_page_names_the_official_and_example(client, officials):
+    r = client.get("/demo/map", params={"to": "jeff bezos", "ref": "fb-x"})
+    assert r.status_code == 200
+    assert "How many steps are you from Governor-elect Jeff Bezos?" in r.text
+    assert '"to": "Jeff Bezos"' in r.text and '"example": "Ohio State University"' in r.text
+    assert "__MAP_TO__" not in r.text
+
+
+def test_unlisted_to_falls_back_to_the_usual_page(client, officials):
+    r = client.get("/demo/map", params={"to": "Barack Obama"})
+    assert "const MAP_TO = null" in r.text
+    assert client.get("/demo/map").text.count("const MAP_TO = null") == 1
+
+
+def test_official_map_targets_only_that_official(client, officials, monkeypatch):
+    monkeypatch.setattr(pf, "_MAP_TARGETS", ["Barack Obama"])
+    d = client.get("/api/demo/map", params={"place": "Ohio State University", "to": "Jeff Bezos"}).json()
+    assert [m["target"] for m in d["maps"]] == ["Jeff Bezos"] and d["maps"][0]["steps"] == 3
+
+
+def test_map_refuses_an_unlisted_target(client, officials):
+    r = client.get("/api/demo/map", params={"place": "Ohio State University", "to": "Barack Obama"})
+    assert r.status_code == 400 and r.json()["error"] == "unknown_target"
+
+
+def test_example_event_is_accepted(client):
+    assert client.get("/api/demo/map/event", params={"e": "example_shown", "ref": "t"}).json() == {"ok": True}

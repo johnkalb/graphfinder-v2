@@ -183,7 +183,8 @@ def categorize(rt):
              "STATE_SENATOR", "STATE_REPRESENTATIVE", "MAYOR", "ATTORNEY_GENERAL",
              "LIEUTENANT_GOVERNOR", "JUSTICE", "JUDGE", "APPELLATE_JUDGE",
              "ASSOCIATE_JUSTICE", "PRESIDENT_OF_THE_UNITED_STATES", "COMMISSIONER",
-             "SECRETARY_OF_STATE", "AMBASSADOR"):
+             "SECRETARY_OF_STATE", "AMBASSADOR",
+             "FEDERAL_OFFICIAL"):   # officeholders_refresh.py: cabinet and senior federal posts
         return "PUBLIC_OFFICE"
     # Lobbying relationship
     if r in ("LOBBYING", "LOBBYIST"):

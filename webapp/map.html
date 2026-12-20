@@ -42,6 +42,8 @@ __TURNSTILE_SCRIPT__
   ol.chain li.node.private { font-weight:400; font-style:italic; color:var(--muted); }
   ol.chain li.rel { padding:.2rem 0 .2rem 1.1rem; color:var(--muted); font-size:.85rem; }
   ol.chain li.rel::before { content:"↓ "; }
+  .exlabel { margin:0 0 .4rem; font-size:.8rem; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .asktitle { font-size:1.1rem; margin:0 0 .8rem; }
   .note { color:var(--muted); font-size:.88rem; margin:.25rem 0 1.25rem; }
   .signup h2 { font-size:1.25rem; margin:0 0 .4rem; }
   .signup p { margin:0 0 .9rem; color:var(--muted); }
@@ -61,7 +63,9 @@ __TURNSTILE_SCRIPT__
   <h1>How many steps are you from __TARGETS__?</h1>
   <p class="lead">Name a place you've worked or studied: any company, college or organization. We'll trace your path through __NODES__ people and organizations in public records. Free, no sign-up.</p>
 
+  <div class="panel card" id="example" hidden></div>
   <div class="panel" id="ask">
+    <h2 class="asktitle" id="asktitle" hidden></h2>
     <div class="field">
       <label for="p1">A place you worked or studied</label>
       <input id="p1" autocomplete="off" placeholder="e.g. Ohio State University or Target" maxlength="100">
@@ -121,6 +125,8 @@ const rel = (r) => REL[r] || (r || "linked in records").toLowerCase().replace(/_
 const params = new URLSearchParams(location.search);
 const ref = (params.get("ref") || params.get("utm_source") || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 30);
 const event = (e) => fetch(`/api/demo/map/event?e=${e}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+const MAP_TO = __MAP_TO__;   // a newly elected official as the only target, or null
+const toQ = MAP_TO ? "&to=" + encodeURIComponent(MAP_TO.to) : "";
 const chosen = { p1: null, p2: null };
 let shownPlaces = [];
 
@@ -182,7 +188,7 @@ async function run() {
   document.getElementById("results").hidden = true;
   try {
     const qs = places.map((p) => "place=" + encodeURIComponent(p)).join("&");
-    const r = await fetch(`/api/demo/map?${qs}&ref=${encodeURIComponent(ref)}`);
+    const r = await fetch(`/api/demo/map?${qs}&ref=${encodeURIComponent(ref)}${toQ}`);
     const d = await r.json().catch(() => ({}));
     if (r.status === 429) return status("You've reached the hourly limit for free maps. Sign up below for unlimited searches.", true);
     if (r.status === 503) return status("We just updated the map, and it's still loading. Try again in a minute.", true);
@@ -192,6 +198,22 @@ async function run() {
   finally { go.disabled = false; go.textContent = "Show my map"; }
 }
 document.getElementById("go").addEventListener("click", run);
+
+function fillCard(card, m, start) {
+  const h = el("h2"); h.append(el("span", "", m.target), el("span", "n", m.steps ? m.steps + " steps" : "no path yet"));
+  card.appendChild(h);
+  if (m.steps) {
+    const ol = el("ol", "chain");
+    ol.append(el("li", "node you", start), el("li", "rel", "worked or studied at"));
+    m.path.forEach((s, j) => {
+      const last = j === m.path.length - 1;
+      ol.appendChild(el("li", "node" + (s.private ? " private" : "") + (last ? " end" : ""), j === 0 ? "People at " + s.label : s.label));
+      if (!last) ol.appendChild(el("li", "rel", rel(s.relation)));
+    });
+    card.appendChild(ol);
+  }
+  return card;
+}
 
 function show(d) {
   status("");
@@ -203,22 +225,7 @@ function show(d) {
   }
   document.getElementById("summary").textContent = "You're " + found.map((m, i) =>
     (i === 0 ? m.steps + " steps from " : (i === found.length - 1 ? "and " : "") + m.steps + " from ") + m.target).join(", ") + ".";
-  d.maps.forEach((m) => {
-    const card = el("div", "panel card");
-    const h = el("h2"); h.append(el("span", "", m.target), el("span", "n", m.steps ? m.steps + " steps" : "no path yet"));
-    card.appendChild(h);
-    if (m.steps) {
-      const ol = el("ol", "chain");
-      ol.append(el("li", "node you", "You"), el("li", "rel", "worked or studied at"));
-      m.path.forEach((s, j) => {
-        const last = j === m.path.length - 1;
-        ol.appendChild(el("li", "node" + (s.private ? " private" : "") + (last ? " end" : ""), j === 0 ? "People at " + s.label : s.label));
-        if (!last) ol.appendChild(el("li", "rel", rel(s.relation)));
-      });
-      card.appendChild(ol);
-    }
-    cards.appendChild(card);
-  });
+  d.maps.forEach((m) => cards.appendChild(fillCard(el("div", "panel card"), m, "You")));
   document.getElementById("note").textContent = "The first link is everyone who was at " + shownPlaces.join(" or ") +
     ", not one person you know. Sign up and add your own contacts to find paths through people you actually know.";
   const res = document.getElementById("results"); res.hidden = false;
@@ -226,7 +233,35 @@ function show(d) {
   event("map_shown");
 }
 
-const note = () => ("[via map" + (ref ? "-" + ref : "") + "] [places " + shownPlaces.join("; ") + "]").slice(0, 900);
+const note = () => ("[via map" + (ref ? "-" + ref : "") + "]" + (MAP_TO ? " [to " + MAP_TO.to + "]" : "") +
+                    " [places " + shownPlaces.join("; ") + "]").slice(0, 900);
+
+// An official as the target (2026-12-20): show a finished example first, then ask for the visitor's places.
+// Visitors to the plain map left at the first step without typing anything.
+if (MAP_TO) {
+  const who = MAP_TO.title.split(" of ")[0] + " " + MAP_TO.to;
+  document.querySelector("p.lead").textContent = MAP_TO.to + " (" + MAP_TO.title + ") takes office soon and is building a team. " +
+    "See how your workplace or school connects to them, traced through public records. Free, no sign-up.";
+  const at = document.getElementById("asktitle"); at.hidden = false; at.textContent = "Now your route: where have you worked or studied?";
+  document.querySelector("#signup h2").textContent = "Save your route to " + MAP_TO.to;
+  document.querySelector("#signup p").textContent = "See who along the way could introduce you, and search anyone else you want to reach. " +
+    "Free during the beta. You're in right away, and we'll email you a sign-in link.";
+  if (MAP_TO.example) {
+    (async () => {
+      try {
+        const r = await fetch(`/api/demo/map?place=${encodeURIComponent(MAP_TO.example)}&example=1&ref=${encodeURIComponent(ref)}${toQ}`);
+        if (!r.ok) return;
+        const d = await r.json(), m = (d.maps || [])[0];
+        if (!m || !m.steps) return;
+        const box = document.getElementById("example");
+        box.appendChild(el("p", "exlabel", "Example: from " + MAP_TO.example_label + " to " + who));
+        fillCard(box, m, "Someone from " + MAP_TO.example_label);
+        box.hidden = false;
+        event("example_shown");
+      } catch (e) {}
+    })();
+  }
+}
 let opened = false;
 document.getElementById("email").addEventListener("focus", () => { if (!opened) { opened = true; event("signup_open"); } });
 document.getElementById("f").addEventListener("submit", async (ev) => {
