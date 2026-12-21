@@ -651,6 +651,82 @@ def _distinct_charities(names, k):
     return out
 
 
+_SUPPLY_NAMES = {"amazon com inc": "Amazon", "walmart inc.": "Walmart", "costco wholesale corp /new": "Costco",
+                 "cencora, inc.": "Cencora", "at&t inc.": "AT&T", "qualcomm inc/de": "Qualcomm",
+                 "taiwan semiconductor manufacturing co ltd": "Taiwan Semiconductor (TSMC)",
+                 "advanced micro devices inc": "AMD", "lowes companies inc": "Lowe's",
+                 "us government": "the U.S. government", "us federal government": "the U.S. government",
+                 "department of defense": "the Department of Defense", "nxp semiconductors n.v.": "NXP",
+                 "phillips 66": "Phillips 66", "samsung electronics co., ltd.": "Samsung Electronics",
+                 "wuxi biologics (shanghai) co., ltd.": "WuXi Biologics", "illumina, inc.": "Illumina",
+                 "cardinal health inc": "Cardinal Health", "mckesson corp": "McKesson",
+                 "general dynamics corp": "General Dynamics", "caci international inc /de/": "CACI",
+                 "hess midstream lp": "Hess Midstream", "telos corp": "Telos", "pfizer inc": "Pfizer",
+                 "coreweave, inc.": "CoreWeave", "skyworks solutions, inc.": "Skyworks Solutions",
+                 "intrusion inc": "Intrusion", "comcast corp": "Comcast"}
+
+
+def supply_name(name):
+    """10-K/SEC company names as people say them: "AMAZON COM INC" -> "Amazon"."""
+    alias = _SUPPLY_NAMES.get(name.lower())
+    if alias:
+        return alias
+    n = re.sub(r"\s*/[A-Z]{2,3}/?\s*$|\s*/NEW\s*$", "", name.strip())
+    return short_company(n)
+
+
+def supply_facts(s, excluded):
+    """Who sells to whom: customer/supplier links from 10-K filings
+    (build_graph_stats.supply_stats, 2026-12-21). People named are verified
+    public figures (public_form there); excluded = lowercased dead or detained
+    among them, or None if that couldn't be checked -- then no fact names anyone."""
+    if not s or not s.get("links"):
+        return []
+    cat = "stats_supply"
+    out = [fact(cat, f"sixdegrees now maps who sells to whom: {s['links']:,} supplier-to-customer links between "
+                     f"{s['suppliers']:,} suppliers and {s['customers']:,} customers, taken from the major customers "
+                     f"and key suppliers public companies name in their annual 10-K filings to the SEC.", ["count"])]
+    top = s.get("top_customers") or []
+    if len(top) >= 2:
+        a, b = top[0], top[1]
+        both = (f", and {s['walmart_and_amazon']} companies name both"
+                if {a["name"], b["name"]} == {"Walmart Inc.", "AMAZON COM INC"} and s.get("walmart_and_amazon") else "")
+        out.append(fact(cat, f"More public companies name {supply_name(a['name'])} as a major customer in their 10-K "
+                             f"filings than any other company: {a['suppliers']}. {supply_name(b['name'])} is next "
+                             f"with {b['suppliers']}{both}.", ["top_customer"]))
+    if len(top) >= 7:
+        nxt = [f"{supply_name(c['name'])} ({c['suppliers']})" for c in top[2:7]]
+        out.append(fact(cat, f"After {supply_name(top[0]['name'])} and {supply_name(top[1]['name'])}, the customers "
+                             f"public companies most often name in their 10-K filings are {_join(nxt)}.",
+                        ["next_customers"]))
+    sups = s.get("top_suppliers") or []
+    if sups:
+        t = sups[0]
+        ex = [supply_name(e) for e in t["examples"][:5]]
+        out.append(fact(cat, f"{t['customers']} public companies name {supply_name(t['name'])} as a key supplier in "
+                             f"their 10-K filings, more than any other supplier. Among them: {_join(ex)}.",
+                        ["top_supplier"]))
+    for d in (s.get("dependent") or [])[:15]:
+        sup, cus = supply_name(d["supplier"]), supply_name(d["customer"])
+        out.append(fact(cat, f"{sup} told investors in its 10-K that {cus} accounted for {d['share']:g}% of its "
+                             f"revenue in fiscal {d['year']}.", ["dependent", d["supplier"], d["customer"]]))
+    if s.get("interlocks"):
+        out.append(fact(cat, f"In {len(s['interlocks']):,} supplier-customer pairs named in 10-K filings, at least "
+                             f"one person has been a director or officer of both companies (leaving out affiliates "
+                             f"such as spin-offs, which share three or more).", ["interlocks"]))
+    if excluded is not None:
+        for x in s.get("interlocks") or []:
+            for p in x.get("public") or []:
+                if p.lower() in excluded:
+                    continue
+                sup, cus = supply_name(x["supplier"]), supply_name(x["customer"])
+                how = (f"{sup}'s 10-K filings name {cus} as a major customer" if "supplier" in x.get("disclosed_by", [])
+                       else f"{cus}'s 10-K filings name {sup} as a key supplier")
+                out.append(fact(cat, f"{p} has been a director or officer of both {sup} and {cus}, and {how}.",
+                                ["interlock", x["supplier"], x["customer"], p], [p]))
+    return out
+
+
 def nonprofit_facts(s, excluded):
     """501(c)(3) charities and their boards (build_graph_stats.nonprofit_stats,
     2026-11-14). The people named are verified figures with distinctive names
@@ -1112,6 +1188,9 @@ def main():
     stat_records += investor_facts(graph_stats.get("investors"), verified)
     np_stats = graph_stats.get("nonprofits")
     stat_records += nonprofit_facts(np_stats, dead_or_detained(nonprofit_people(np_stats)) if np_stats else set())
+    sp_stats = graph_stats.get("supply")
+    sp_people = {p for x in (sp_stats or {}).get("interlocks", []) for p in x.get("public", [])}
+    stat_records += supply_facts(sp_stats, dead_or_detained(sp_people) if sp_people else set())
     stat_records += community_facts(graph_stats.get("establishment"), verified,
                                     (graph_stats.get("separation") or {}).get("median_steps"),
                                     unavailable_people(graph_stats.get("establishment")))

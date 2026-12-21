@@ -29,6 +29,7 @@ pending proposal, the approved queue, and the Telegram update offset.
 Set CRAWLIE_DRY_RUN=1 to print instead of sending anything.
 """
 import gzip
+import hashlib
 import json
 import os
 import sys
@@ -43,7 +44,8 @@ STATE = os.path.join(HERE, "state.json")
 GTS = "https://social.sixdegrees.net"
 MAX_PER_DAY = 3
 POST_SPACING = 2 * 3600          # seconds between posts
-PROPOSAL_TTL = 20 * 3600         # an unanswered proposal lapses before the next morning's
+FAIL_ALERT = 3 * 3600            # Telegram the operator when posting has failed this long
+PROPOSAL_TTL = 20 * 3600        # an unanswered proposal lapses before the next morning's
 DRY_RUN = os.environ.get("CRAWLIE_DRY_RUN") == "1"
 
 HASHTAGS = {
@@ -63,11 +65,12 @@ HASHTAGS = {
     "community_establishment": "#NetworkScience #Power #Establishment",
     "stats_investors": "#Startups #VentureCapital #AngelInvesting",
     "stats_nonprofits": "#Nonprofits #Philanthropy #Boards",
+    "stats_supply": "#SupplyChain #SEC #OpenData",
 }
 # Proposal order: rotate through categories so a day isn't three of one kind.
-CATEGORY_ORDER = ["stats_nonprofits", "stats_investors", "community_establishment", "group_vs_group", "stats_separation", "who_you_know", "stats_charity", "pagerank_ladder",
+CATEGORY_ORDER = ["stats_supply", "stats_investors", "community_establishment", "group_vs_group", "stats_separation", "who_you_know", "stats_charity", "pagerank_ladder",
                   "bridge", "stats_banks", "stats_inventors", "stats_law", "top_degree_public", "stats_scale",
-                  "top_pagerank", "top_degree"]
+                  "top_pagerank", "top_degree", "stats_nonprofits"]
 
 
 def load_env():
@@ -163,7 +166,9 @@ def publish(env, fact):
         return "dry-run"
     r = requests.post(f"{GTS}/api/v1/statuses",
                       headers={"Authorization": f"Bearer {env['GTS_TOKEN']}",
-                               "Idempotency-Key": fact["key"][:200]},
+                               # a hash: HTTP headers are latin-1, and keys carry en dashes
+                               # ("EMC (in 2012–2015)") -- the raw key stalled every post 11-25..12-21
+                               "Idempotency-Key": hashlib.sha256(fact["key"].encode("utf-8")).hexdigest()},
                       data={"status": post_text(fact), "visibility": "public", "language": "en"},
                       timeout=60)
     r.raise_for_status()
@@ -292,7 +297,17 @@ def cmd_tick(env, state):
             url = publish(env, fact)
         except Exception as e:
             log(f"post failed, will retry next tick: {e}")
+            # tell the operator once a failure has lasted FAIL_ALERT, then daily
+            # (11-25..12-21 every post failed for 4 weeks and nobody knew)
+            now = time.time()
+            since = state.setdefault("failing_since", now)
+            if now - since >= FAIL_ALERT and now - state.get("fail_alerted_at", 0) >= 86400:
+                if notify(env, f"Crawlie poster: posts have failed for {(now - since) / 3600:.0f} h "
+                               f"({len(state['queue'])} queued). Last error: {str(e)[:300]}"):
+                    state["fail_alerted_at"] = now
             return
+        state.pop("failing_since", None)
+        state.pop("fail_alerted_at", None)
         state["queue"].pop(0)
         state["posted"][fact["key"]] = {"at": datetime.now(timezone.utc).isoformat(), "url": url}
         state["last_post_at"] = time.time()

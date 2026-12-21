@@ -38,6 +38,7 @@ import time
 from datetime import datetime, timezone
 
 import igraph as ig
+from collections import defaultdict
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -619,6 +620,122 @@ def bank_stats():
     return out
 
 
+# Counterparty nodes the 10-K matcher sent to the wrong same-name node
+# (tenk_customers.py, 2026-12-21): "Wal-Mart Stores, Inc" landed on the UK arm.
+_SUPPLY_SAME = {"Wal-Mart Stores (uk) Limited": "Walmart Inc.", "Shell Trading Company": "Shell"}
+_COMMON_SURNAMES = {"smith", "johnson", "williams", "brown", "jones", "garcia", "miller", "davis", "rodriguez",
+                    "martinez", "hernandez", "lopez", "wilson", "anderson", "thomas", "taylor", "moore",
+                    "jackson", "martin", "lee", "thompson", "white", "harris", "clark", "lewis", "robinson",
+                    "walker", "young", "allen", "king", "wright", "scott", "hill", "green", "adams", "baker",
+                    "nelson", "carter", "mitchell", "roberts", "campbell", "evans", "turner", "collins",
+                    "kelly", "murphy", "cook", "rogers", "morgan", "cooper", "peterson", "reed", "bell"}
+
+
+def supply_stats(conn):
+    """Customer/supplier links from 10-K filings (tenk_customers.py,
+    SEC_10K_CUSTOMERS: supplier -SUPPLIES-> customer), 2026-12-21:
+    totals, the most-named customers, the most-named suppliers (named by
+    their customers), the heaviest single-customer dependences of listed
+    companies, and supplier/customer pairs with an insider in common."""
+    cur = conn.cursor()
+    cur.execute("""select source_name, target_name, evidence from relationships
+                   where source_data = 'SEC_10K_CUSTOMERS'""")
+    rows = []
+    for sup, cus, ev in cur.fetchall():
+        ev = json.loads(ev) if isinstance(ev, str) else (ev or {})
+        rows.append((sup, _SUPPLY_SAME.get(cus, cus), ev))
+    if not rows:
+        return {}
+    pairs = {(s, c) for s, c, _ in rows}
+    years = sorted(int(e["fiscal_year"]) for _, _, e in rows if str(e.get("fiscal_year") or "").isdigit())
+    filings = {e.get("accession") for _, _, e in rows if e.get("accession")}
+    told = defaultdict(set)          # (supplier, customer) -> who disclosed it: "supplier"/"customer"
+    for s, c, e in rows:
+        told[(s, c)].add(e.get("disclosed_by"))
+    named_by = defaultdict(set)      # customer -> suppliers that name it
+    sup_of = defaultdict(set)        # supplier named by its customers -> those customers
+    for s, c, e in rows:
+        named_by[c].add(s)
+        if e.get("disclosed_by") == "customer":
+            sup_of[s].add(c)
+    top_customers = [{"name": c, "suppliers": len(v)} for c, v in
+                     sorted(named_by.items(), key=lambda kv: -len(kv[1]))[:15]]
+    links_of = defaultdict(int)      # a company's links either way: how known it is here
+    for s, c in pairs:
+        links_of[s] += 1
+        links_of[c] += 1
+    top_suppliers = [{"name": s, "customers": len(v),
+                      "examples": sorted(v, key=lambda x: (-links_of[x], x))[:10]} for s, v in
+                     sorted(sup_of.items(), key=lambda kv: -len(kv[1]))[:5]]
+    wal, amz = named_by.get("Walmart Inc.", set()), named_by.get("AMAZON COM INC", set())
+
+    # listed companies: an issuer with 5+ directors in Forms 3/4/5
+    cur.execute("""select target_name from relationships where source_data = 'SEC_FORM_345'
+                   and relation_type = 'DIRECTOR' group by 1 having count(distinct source_name) >= 5""")
+    listed = {r[0] for r in cur.fetchall()}
+    big_customers = {c["name"] for c in top_customers[:25]} | {
+        c for c, v in named_by.items() if len(v) >= 10}
+    # one share per (supplier, customer): the latest fiscal year whose quote
+    # states that percentage and gives no other customer in the filing the same
+    # share (a combined "Walmart and Amazon together" figure)
+    by_acc = defaultdict(list)
+    for s, c, e in rows:
+        by_acc[e.get("accession")].append((c, e.get("share_pct")))
+    dep = {}
+    for s, c, e in rows:
+        p, fy = e.get("share_pct"), str(e.get("fiscal_year") or "")
+        if (e.get("share_of") != "revenue" or not isinstance(p, (int, float)) or p < 40 or p > 99
+                or not fy.isdigit() or int(fy) < 2020 or s not in listed or c not in big_customers):
+            continue
+        if f"{p:g}%" not in (e.get("quote") or "") and f"{p:g} %" not in (e.get("quote") or ""):
+            continue
+        if any(c2 != c and p2 == p for c2, p2 in by_acc[e.get("accession")]):
+            continue
+        if (s, c) not in dep or fy > dep[(s, c)]["year"]:
+            dep[(s, c)] = {"supplier": s, "customer": c, "share": p, "year": fy, "url": e.get("url")}
+    dependent = sorted(dep.values(), key=lambda d: -d["share"])[:20]
+
+    # supplier/customer pairs where one person has been a director or officer
+    # of both; 3+ people in common marks an affiliate (spin-off, sponsor), not
+    # two companies that merely trade
+    cur.execute("""select source_name, target_name from relationships where source_data = 'SEC_FORM_345'
+                   and (relation_type = 'DIRECTOR' or relation_type like 'OFFICER%%')""")
+    insiders = defaultdict(set)
+    for p, org in cur.fetchall():
+        insiders[org].add(p)
+    verified = load_verified_people()
+
+    def public_form(p):
+        """the person's name as a verified public figure: as filed, or without
+        middle initials/suffixes ("L John Doerr" -> "John Doerr") unless the
+        surname is so common the match could be a namesake"""
+        if p.lower() in verified:
+            return p
+        w = [x for x in p.replace(".", "").replace(",", "").split()
+             if len(x) > 1 and x.lower() not in ("jr", "sr", "ii", "iii", "iv")]
+        if len(w) >= 2 and " ".join(w).lower() in verified and w[-1].lower() not in _COMMON_SURNAMES:
+            return " ".join(x.title() if x.isupper() else x for x in w)
+        return None
+
+    shared = []
+    for s, c in pairs:
+        if s.split()[0].lower() == c.split()[0].lower():
+            continue
+        both = insiders.get(s, set()) & insiders.get(c, set())
+        if both:
+            shared.append({"supplier": s, "customer": c, "people": sorted(both),
+                           "disclosed_by": sorted(told[(s, c)] - {None}),
+                           "public": sorted({public_form(p) for p in both} - {None})})
+    return {"links": len(pairs), "suppliers": len({s for s, _ in pairs}),
+            "customers": len({c for _, c in pairs}), "filings": len(filings),
+            "first_year": years[0] if years else None, "last_year": years[-1] if years else None,
+            "top_customers": top_customers, "top_suppliers": top_suppliers,
+            "walmart_and_amazon": len(wal & amz), "dependent": dependent,
+            "shared_pairs": len(shared),
+            "interlocks": sorted((x for x in shared if len(x["people"]) <= 2),
+                                 key=lambda x: (x["supplier"], x["customer"]))}
+
+
 def main():
     t0 = time.time()
     with gzip.open(SCORED, "rt", encoding="utf-8") as f:
@@ -682,6 +799,12 @@ def main():
             log(f"nonprofits: {json.dumps(stats['nonprofits'])[:400]}")
         except Exception as e:
             log(f"nonprofit stats skipped: {e}")
+        try:
+            stats["supply"] = supply_stats(conn) or {}
+            log(f"supply: {json.dumps(stats['supply'])[:400]}")
+        except Exception as e:
+            conn.rollback()
+            log(f"supply stats skipped: {e}")
         conn.close()
 
     try:

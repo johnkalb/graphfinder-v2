@@ -295,9 +295,10 @@ def plan(tms, pos, names):
     far = "9999-12-31"
     for i, a in enumerate(gov):
         for b in gov[i + 1:]:
-            if a["qid"] == b["qid"]:
-                continue
-            if a["start"] <= (b["end"] or far) and b["start"] <= (a["end"] or far):
+            if a["qid"] == b["qid"] or a["pos_qid"] == b["pos_qid"]:
+                continue   # same seat = predecessor/successor, never fellows (Wikidata end dates can lag)
+            # strict: a handover day (one ends the day the other starts) is not serving together
+            if a["start"] < (b["end"] or far) and b["start"] < (a["end"] or far):
                 x, y = sorted([a, b], key=lambda t: node[t["qid"]])
                 ev = {"source": SOURCE, "qids": [x["qid"], y["qid"]], "positions": [x["position"], y["position"]],
                       "overlap_from": max(a["start"], b["start"]), "overlap_to": min(a["end"] or far, b["end"] or far)}

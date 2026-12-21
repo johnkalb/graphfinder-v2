@@ -147,3 +147,53 @@ def test_queued_focus_starts_when_current_ends():
     f = cp.advance_focus(state, 150)
     assert f == {"category": "stats_nonprofits", "until": 150 + 3 * 86400} and state["focus_next"] is None
     assert cp.advance_focus(state, 150 + 3 * 86400 + 1) is None
+
+
+def test_publish_header_survives_non_latin1_key(monkeypatch):
+    """11-25..12-21 every post failed: requests encodes headers as latin-1 and
+    era-node keys carry an en dash."""
+    sent = {}
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"url": "u"}
+
+    def fake_post(url, headers, data, timeout):
+        for v in headers.values():
+            v.encode("latin-1")
+        sent.update(headers)
+        return R()
+
+    monkeypatch.setattr(cp, "DRY_RUN", False)
+    monkeypatch.setattr(cp.requests, "post", fake_post)
+    f = fact("community_establishment:sub|EMC CORPORATION (in 2012–2015)", "community_establishment")
+    assert cp.publish({"GTS_TOKEN": "t"}, f) == "u"
+    assert len(sent["Idempotency-Key"]) == 64
+
+
+def test_lasting_post_failure_alerts_once_a_day_then_clears(env_state, monkeypatch):
+    env, state, sent, posted, updates = env_state
+    state["queue"] = [fact("g1")]
+    ok = {"v": False}
+
+    def pub(env, f):
+        if not ok["v"]:
+            raise RuntimeError("502 Bad Gateway")
+        return "u"
+    monkeypatch.setattr(cp, "publish", pub)
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(cp.time, "time", lambda: clock["t"])
+    cp.cmd_tick(env, state)
+    assert sent == []                                    # a blip: no alert yet
+    clock["t"] += cp.FAIL_ALERT
+    cp.cmd_tick(env, state)
+    assert len(sent) == 1 and "502" in sent[0]
+    clock["t"] += 3600
+    cp.cmd_tick(env, state)
+    assert len(sent) == 1                                # not again within the day
+    ok["v"] = True
+    cp.cmd_tick(env, state)
+    assert state["queue"] == [] and "failing_since" not in state
