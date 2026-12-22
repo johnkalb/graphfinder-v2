@@ -56,6 +56,10 @@
    "sha256": "24465c61ebe62591e40c840ad95055f1b8be39b56b10ee3753a719526f75db01",
    "size": 1667
   },
+  "webapp/data/hill_members.json.gz": {
+   "sha256": "1256e9a6e11d8829839ca29ae167aa9212fa65ec2bca7b5d95dca8d81ec3068d",
+   "size": 17951
+  },
   "webapp/data/search_index.json.gz": {
    "sha256": "fb7fbaa8a9e7935cf49e130268ebe6cb98270d117012c52bb94926f18375a72e",
    "size": 60733303
