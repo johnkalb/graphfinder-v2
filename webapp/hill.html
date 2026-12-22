@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find your way to a Congressional office · hooconnex</title>
+<meta name="description" content="Looking for an internship or job on Capitol Hill? Pick your state and a member of Congress, and see how your school, workplace or the people you know connect to them, traced through public records. Free.">
+<meta property="og:title" content="Want to work for a member of Congress? See who connects you.">
+<meta property="og:description" content="Pick your state and a member of Congress. hooconnex traces how your school or workplace connects to their world, through public records. Free, no sign-up.">
+__TURNSTILE_SCRIPT__
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --text:#e6edf3; --muted:#8b949e; --border:#30363d; --accent:#58a6ff; --gold:#e3b341; --ok:#3fb950; --err:#f85149; --chip:#21262d; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f8fa; --panel:#fff; --text:#1f2328; --muted:#59636e; --border:#d1d9e0; --accent:#0969da; --gold:#9a6700; --ok:#1a7f37; --err:#cf222e; --chip:#eaeef2; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; }
+  main { max-width:600px; margin:0 auto; padding:28px 16px 64px; }
+  .topbar { display:flex; justify-content:space-between; align-items:center; margin:0 0 1.5rem; font-size:.95rem; }
+  .topbar a { color:var(--accent); text-decoration:none; }
+  h1 { font-size:1.75rem; line-height:1.25; margin:0 0 .6rem; }
+  h2.step { font-size:1.1rem; margin:0 0 .75rem; }
+  h2.step .num { display:inline-block; width:1.6em; height:1.6em; line-height:1.6em; text-align:center; border-radius:50%; background:var(--accent); color:#fff; font-size:.85rem; margin-right:.4rem; }
+  p.lead { color:var(--muted); margin:0 0 1.25rem; }
+  .panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; margin:0 0 1rem; }
+  label { display:block; font-weight:600; margin:0 0 .3rem; font-size:.95rem; }
+  label small { font-weight:400; color:var(--muted); }
+  .field { position:relative; margin:0 0 1rem; }
+  input, select { width:100%; padding:.7rem .75rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  input.picked { border-color:var(--ok); }
+  ul.sugg { position:absolute; z-index:5; left:0; right:0; top:100%; margin:2px 0 0; padding:0; list-style:none; background:var(--panel); border:1px solid var(--border); border-radius:6px; max-height:300px; overflow:auto; box-shadow:0 6px 18px rgba(0,0,0,.25); }
+  ul.sugg li { padding:.6rem .75rem; cursor:pointer; border-top:1px solid var(--border); }
+  ul.sugg li:first-child { border-top:0; }
+  ul.sugg li.active, ul.sugg li:hover { background:var(--chip); }
+  ul.sugg li.none { color:var(--muted); cursor:default; }
+  button, a.btn { display:block; width:100%; padding:.8rem; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; text-align:center; text-decoration:none; }
+  button.ghost, a.btn.ghost { background:transparent; color:var(--accent); border:1px solid var(--border); }
+  button:disabled { opacity:.6; cursor:default; }
+  .members { display:grid; gap:.5rem; margin:0 0 .75rem; }
+  .member { display:flex; justify-content:space-between; align-items:center; gap:.5rem; width:100%; text-align:left; padding:.65rem .75rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font-weight:400; }
+  .member b { font-weight:600; }
+  .member .sub { display:block; color:var(--muted); font-size:.85rem; }
+  .member.sel { border-color:var(--accent); outline:2px solid var(--accent); }
+  .member:disabled { opacity:.5; }
+  .badge { font-size:.75rem; font-weight:700; color:var(--gold); border:1px solid var(--gold); border-radius:999px; padding:.05rem .5rem; white-space:nowrap; }
+  .grouplabel { margin:.5rem 0 .25rem; font-size:.8rem; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  .tabs { display:flex; gap:.5rem; margin:0 0 1rem; }
+  .tabs button { flex:1; background:var(--chip); color:var(--text); font-weight:600; }
+  .tabs button.on { background:var(--accent); color:#fff; }
+  .hint { color:var(--muted); font-size:.88rem; margin:-.5rem 0 1rem; }
+  .hint a { color:var(--accent); }
+  #status { margin:.25rem 0 1rem; min-height:1.5em; color:var(--muted); }
+  #status.err { color:var(--err); }
+  .tries { font-size:.85rem; color:var(--muted); margin:.5rem 0 0; text-align:center; }
+  .summary { font-size:1.15rem; font-weight:600; margin:.25rem 0 1rem; }
+  .card h3 { font-size:1.05rem; margin:0 0 .75rem; display:flex; justify-content:space-between; gap:.5rem; }
+  .card h3 .n { color:var(--gold); white-space:nowrap; }
+  ol.chain { list-style:none; margin:0; padding:0; }
+  ol.chain li.node { padding:.45rem .7rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); font-weight:600; }
+  ol.chain li.node.you { border-color:var(--gold); color:var(--gold); }
+  ol.chain li.node.end { border-color:var(--accent); }
+  ol.chain li.node.private { font-weight:400; font-style:italic; color:var(--muted); }
+  ol.chain li.rel { padding:.2rem 0 .2rem 1.1rem; color:var(--muted); font-size:.85rem; }
+  ol.chain li.rel::before { content:"↓ "; }
+  ol.chain li.rel.weak::after { content:" (a looser tie)"; }
+  .note { color:var(--muted); font-size:.88rem; margin:.25rem 0 1rem; }
+  .next h3 { font-size:1.05rem; margin:0 0 .5rem; }
+  .next ol { margin:0 0 .75rem; padding-left:1.25rem; }
+  .next li { margin:0 0 .35rem; }
+  textarea { width:100%; min-height:8.5em; padding:.6rem .7rem; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; font-size:.92rem; margin:0 0 .5rem; }
+  .signup h2 { font-size:1.25rem; margin:0 0 .4rem; }
+  .signup p { margin:0 0 .9rem; color:var(--muted); }
+  .signup input { margin:0 0 1rem; }
+  .hp { position:absolute; left:-10000px; width:1px; height:1px; overflow:hidden; }
+  .cf-turnstile { margin:0 0 1rem; }
+  .result { margin-top:.75rem; min-height:1.4em; }
+  .result.ok { color:var(--ok); font-weight:600; } .result.err { color:var(--err); }
+  details.kmp { margin-top:1rem; }
+  details.kmp summary { color:var(--accent); cursor:pointer; }
+  details.kmp form { margin-top:.75rem; }
+  footer { margin-top:1.5rem; color:var(--muted); font-size:.85rem; }
+  footer p { margin:0 0 .5rem; }
+  [hidden] { display:none !important; }
+</style></head>
+<body><main>
+  <div class="topbar"><a href="/welcome">&larr; hooconnex</a><a href="/?signin=1">Sign in</a></div>
+  <h1>Want to work for a member of Congress?</h1>
+  <p class="lead">Internships and staff jobs often go to people with a connection. Pick your state and a member, tell us where you've worked or studied, and we'll trace how you connect to them through __NODES__ people and organizations in public records. Free, no sign-up.</p>
+
+  <!-- 1. state -->
+  <div class="panel" id="s1">
+    <h2 class="step"><span class="num">1</span>Your state</h2>
+    <select id="state" aria-label="State"><option value="">Choose a state…</option></select>
+  </div>
+
+  <!-- 2. member -->
+  <div class="panel" id="s2" hidden>
+    <h2 class="step"><span class="num">2</span>Who do you want to work for?</h2>
+    <div id="members" class="members"></div>
+    <p class="hint">Not sure who your representative is? <a href="https://www.house.gov/representatives/find-your-representative" target="_blank" rel="noopener">Look it up by ZIP code</a>.</p>
+  </div>
+
+  <!-- 3. starting point -->
+  <div class="panel" id="s3" hidden>
+    <h2 class="step"><span class="num">3</span>Where do you start from?</h2>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-places" class="on" role="tab" aria-selected="true">Places I've been</button>
+      <button type="button" id="tab-person" role="tab" aria-selected="false">Someone I know</button>
+    </div>
+    <div id="mode-places">
+      <div class="field">
+        <label for="p1">A school, employer or organization</label>
+        <input id="p1" autocomplete="off" placeholder="e.g. Ohio State University or Target" maxlength="100">
+        <ul class="sugg" id="p1-sugg" hidden></ul>
+      </div>
+      <div class="field">
+        <label for="p2">Another one <small>(optional)</small></label>
+        <input id="p2" autocomplete="off" placeholder="e.g. a past job, volunteer group or club" maxlength="100">
+        <ul class="sugg" id="p2-sugg" hidden></ul>
+      </div>
+    </div>
+    <div id="mode-person" hidden>
+      <div class="field">
+        <label for="pp">A person you know</label>
+        <input id="pp" autocomplete="off" placeholder="Start typing a name" maxlength="100">
+        <ul class="sugg" id="pp-sugg" hidden></ul>
+      </div>
+      <p class="hint">The person has to already be in our network. Without an account that means public figures only: a professor, coach, employer or local leader with a public record. To start from your own friends and colleagues, <a href="#signup" class="tosignup">sign up free and add your contacts</a>.</p>
+    </div>
+    <button id="go" type="button">Find my path</button>
+    <p class="tries" id="tries" hidden></p>
+  </div>
+
+  <!-- 4. more history after 3 tries -->
+  <div class="panel" id="s4" hidden>
+    <h2 class="step"><span class="num">4</span>Tell us a bit more about you</h2>
+    <p class="note">We haven't found a route yet. Add every school, job and organization you can think of (summer jobs, teams, churches and volunteer groups count) and we'll try them all at once.</p>
+    <div class="field"><label for="h1">High school or college</label><input id="h1" autocomplete="off" maxlength="100" placeholder="e.g. Lincoln High School"><ul class="sugg" id="h1-sugg" hidden></ul></div>
+    <div class="field"><label for="h2">Another school <small>(optional)</small></label><input id="h2" autocomplete="off" maxlength="100"><ul class="sugg" id="h2-sugg" hidden></ul></div>
+    <div class="field"><label for="h3">A job or internship <small>(optional)</small></label><input id="h3" autocomplete="off" maxlength="100"><ul class="sugg" id="h3-sugg" hidden></ul></div>
+    <div class="field"><label for="h4">Another job <small>(optional)</small></label><input id="h4" autocomplete="off" maxlength="100"><ul class="sugg" id="h4-sugg" hidden></ul></div>
+    <div class="field"><label for="h5">A club, team, church or volunteer group <small>(optional)</small></label><input id="h5" autocomplete="off" maxlength="100"><ul class="sugg" id="h5-sugg" hidden></ul></div>
+    <button id="go2" type="button">Try everything</button>
+  </div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <!-- results -->
+  <div id="results" hidden>
+    <p class="summary" id="summary"></p>
+    <div id="cards"></div>
+    <p class="note" id="pathnote"></p>
+    <div class="panel next" id="next">
+      <h3>What to do with this</h3>
+      <ol>
+        <li>Interns and staff are hired by the office, usually the chief of staff or an intern coordinator, not the member directly. Ask the first person on your path to introduce you to someone in the office.</li>
+        <li id="applyli">Apply through the office's own website as well: <a id="apply" target="_blank" rel="noopener">official website</a>.</li>
+        <li>Mention the connection in your application. It helps your name stand out.</li>
+      </ol>
+      <label for="intro">A message you can send <small>(edit before sending)</small></label>
+      <textarea id="intro"></textarea>
+      <button type="button" class="ghost" id="copy">Copy message</button>
+    </div>
+  </div>
+
+  <!-- fallback after everything fails -->
+  <div class="panel" id="fallback" hidden>
+    <h3 style="margin:0 0 .5rem">No route yet, but you still have options</h3>
+    <ol style="margin:0 0 .75rem;padding-left:1.25rem">
+      <li id="fbapplyli">Apply directly on the <a id="fbapply" target="_blank" rel="noopener">official website</a>. Many offices list internships there.</li>
+      <li>Try another member from your state. Senators' offices hire from the whole state.</li>
+      <li>Sign up and add your contacts. The people you actually know are often the shortest way in.</li>
+    </ol>
+    <button type="button" class="ghost" id="restart">Start over with another member</button>
+  </div>
+
+  <div class="panel signup" id="signup" hidden>
+    <h2>See the names along your path</h2>
+    <p>People without a public record show as "a private individual" here. Sign up to see who they are, add your own contacts, and search anyone else you want to reach. Free during the beta. You're in right away, and we'll email you a sign-in link.</p>
+    <form id="f" novalidate>
+      <label for="email">Your email</label>
+      <input id="email" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
+      <div class="hp" aria-hidden="true"><label for="website">Website</label><input id="website" type="text" tabindex="-1" autocomplete="off"></div>
+      __TURNSTILE_WIDGET__
+      <button id="submit" type="submit">Show me the names</button>
+      <div class="result" id="result" role="status" aria-live="polite"></div>
+    </form>
+    <details class="kmp" id="kmp">
+      <summary>Not ready? Email me if a route turns up</summary>
+      <form id="kf" novalidate>
+        <input id="kemail" type="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="you@example.com">
+        <div class="hp" aria-hidden="true"><input id="kwebsite" type="text" tabindex="-1" autocomplete="off"></div>
+        <button type="submit">Keep me posted</button>
+        <div class="result" id="kresult" role="status" aria-live="polite"></div>
+      </form>
+    </details>
+  </div>
+
+  <footer>
+    <p>hooconnex isn't affiliated with any member of Congress or their office. A path shows public records that link people. It doesn't mean anyone on it knows you or will help.</p>
+    <p>What you type is used only to find paths. It isn't saved to an account unless you sign up (<a href="/terms" style="color:inherit">terms</a>).</p>
+  </footer>
+</main>
+<script>
+const REL = {
+  FAMILY: "family", FRIEND: "friends or partners", COMMUNICATED: "communicated", CO_EXECUTIVE: "executive role",
+  CO_DIRECTOR: "board", CO_OFFICER: "officers together", EMPLOYMENT: "employment", TRAVEL_MET: "met or travelled together",
+  ADVISORY: "advisory role", MEMBERSHIP: "membership", EDUCATION: "school", DONATION: "political donation",
+  FINANCIAL: "financial tie", LOBBYING: "lobbying", STAFF_AIDE: "staff", PUBLIC_OFFICE: "public office",
+  FELLOW_OFFICEHOLDER: "served together", SEC_INSIDER: "company insider", NEWS_COMENTION: "named together in news",
+  CO_OCCURS_DOC: "named together in documents", WEAK_SOCIAL: "social tie", SAME_ORG_OVERLAP: "same organization",
+  SAME_SCHOOL_OVERLAP: "same school", CO_INVENTOR: "co-inventors", PATENT_ASSIGNED_TO: "patent",
+  CREATIVE_COLLAB: "worked on the same production", AWARD: "award", SELF_ATTESTED: "self-reported", LINKEDIN: "professional", OTHER: "linked in records"
+};
+const rel = (r) => REL[r] || (r || "linked in records").toLowerCase().replace(/_/g, " ");
+const STATES = __STATES__;
+const MAX_TRIES = 3;
+const params = new URLSearchParams(location.search);
+const ref = (params.get("ref") || params.get("utm_source") || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 30);
+const event = (e) => fetch(`/api/demo/map/event?e=${e}&ref=${encodeURIComponent(ref)}`).catch(() => {});
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const chosen = {};
+let member = null, mode = "places", tries = 0, lastSources = [], historyTried = false;
+
+function status(t, err) { const s = $("status"); s.textContent = t; s.className = err ? "err" : ""; }
+
+// ---- autocomplete (places: orgs and schools; person: public figures) ----
+function setupField(id, kind) {
+  const input = $(id), list = $(id + "-sugg");
+  let timer = null, items = [], active = -1, seq = 0;
+  const close = () => { list.hidden = true; active = -1; };
+  const pick = (it) => { input.value = it.label; chosen[id] = it.name; input.classList.add("picked"); close(); };
+  input.addEventListener("input", () => {
+    chosen[id] = null; input.classList.remove("picked"); clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) return close();
+    timer = setTimeout(async () => {
+      const mine = ++seq;
+      const url = (kind === "person" ? "/api/demo/search?q=" : "/api/demo/map/places?q=") + encodeURIComponent(q);
+      const r = await fetch(url).catch(() => null);
+      if (mine !== seq) return;
+      let got = r && r.ok ? await r.json().catch(() => []) : [];
+      items = kind === "person" ? got.map((x) => ({ name: x.name, label: x.name })) : got;
+      list.innerHTML = "";
+      if (!items.length) {
+        const li = el("li", "none", r && r.status === 503 ? "Just updated, loading… try again in a minute."
+          : kind === "person" ? "Not in our public network. Sign up to add your own contacts." : "No match yet. Try the full name, or another place.");
+        list.appendChild(li);
+      }
+      items.forEach((it) => {
+        const li = el("li", "", it.label);
+        li.addEventListener("mousedown", (e) => { e.preventDefault(); pick(it); });
+        list.appendChild(li);
+      });
+      list.hidden = false;
+    }, 220);
+  });
+  input.addEventListener("keydown", (e) => {
+    const lis = [...list.querySelectorAll("li:not(.none)")];
+    if (list.hidden || !lis.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); active = (active + (e.key === "ArrowDown" ? 1 : lis.length - 1)) % lis.length;
+      lis.forEach((li, i) => li.classList.toggle("active", i === active));
+    } else if (e.key === "Enter") { e.preventDefault(); pick(items[active >= 0 ? active : 0]); }
+    else if (e.key === "Escape") close();
+  });
+  input.addEventListener("blur", close);
+}
+["p1", "p2", "h1", "h2", "h3", "h4", "h5"].forEach((id) => setupField(id, "place"));
+setupField("pp", "person");
+
+// ---- 1. state ----
+const sel = $("state");
+STATES.forEach(([code, name]) => { const o = el("option", "", name); o.value = code; sel.appendChild(o); });
+sel.addEventListener("change", () => loadState(sel.value, true));
+
+async function loadState(code, user) {
+  member = null; $("s3").hidden = true; $("s4").hidden = true; hideResults();
+  if (!code) { $("s2").hidden = true; return; }
+  if (user) event("hill_state");
+  const box = $("members"); box.innerHTML = ""; $("s2").hidden = false; const btns = {};
+  box.appendChild(el("p", "note", "Loading…"));
+  const r = await fetch("/api/demo/hill/members?state=" + encodeURIComponent(code)).catch(() => null);
+  const d = r && r.ok ? await r.json().catch(() => null) : null;
+  box.innerHTML = "";
+  if (!d) { box.appendChild(el("p", "note", "Couldn't load the members. Please try again in a minute.")); return; }
+  const year = (d.congress_start || "").slice(0, 4);
+  const groups = [["New" + (year ? " since " + year : ""), d.members.filter((m) => m.new)],
+                  ["Senators", d.members.filter((m) => !m.new && m.chamber === "Senate")],
+                  ["House", d.members.filter((m) => !m.new && m.chamber === "House")]];
+  groups.forEach(([label, ms]) => {
+    if (!ms.length) return;
+    box.appendChild(el("div", "grouplabel", label));
+    ms.forEach((m) => {
+      const b = el("button", "member"); b.type = "button";
+      const left = el("span"); left.append(el("b", "", m.name));
+      const where = m.chamber === "Senate" ? "Senator" : (m.district ? m.title + ", district " + m.district : m.title + ", at large");
+      left.appendChild(el("span", "sub", where + (m.party ? " · " + m.party : "") + (m.available ? "" : " · not mapped yet")));
+      b.appendChild(left);
+      if (m.new) b.appendChild(el("span", "badge", "New"));
+      b.disabled = !m.available;
+      b.addEventListener("click", () => pickMember(m, b)); btns[m.id] = b;
+      box.appendChild(b);
+    });
+  });
+  const pre = params.get("to");
+  if (pre) { const m = d.members.find((x) => x.id === pre && x.available); if (m) pickMember(m, btns[m.id], true); }
+}
+
+// ---- 2. member ----
+function pickMember(m, btn, preset) {
+  member = m; tries = 0; historyTried = false;
+  document.querySelectorAll(".member").forEach((x) => x.classList.remove("sel"));
+  if (btn) btn.classList.add("sel");
+  if (!preset) event("hill_member");
+  $("s3").hidden = false; $("s4").hidden = true; $("tries").hidden = true; hideResults();
+  $("go").disabled = false;
+  $("s3").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// ---- 3. starting point ----
+function setMode(m) {
+  mode = m;
+  $("tab-places").classList.toggle("on", m === "places"); $("tab-places").setAttribute("aria-selected", m === "places");
+  $("tab-person").classList.toggle("on", m === "person"); $("tab-person").setAttribute("aria-selected", m === "person");
+  $("mode-places").hidden = m !== "places"; $("mode-person").hidden = m !== "person";
+}
+$("tab-places").addEventListener("click", () => setMode("places"));
+$("tab-person").addEventListener("click", () => setMode("person"));
+document.querySelectorAll(".tosignup").forEach((a) => a.addEventListener("click", (e) => {
+  e.preventDefault(); $("signup").hidden = false; $("signup").scrollIntoView({ behavior: "smooth", block: "start" });
+}));
+
+function picked(ids) {
+  const typed = ids.filter((id) => $(id).value.trim());
+  const bad = typed.find((id) => !chosen[id]);
+  return { bad, names: ids.map((id) => chosen[id]).filter(Boolean) };
+}
+
+async function run(fromHistory) {
+  if (!member) return;
+  let places = [], person = "";
+  if (fromHistory) {
+    const p = picked(["h1", "h2", "h3", "h4", "h5"]);
+    if (p.bad) { status("Pick each one from the list that appears as you type.", true); $(p.bad).focus(); return; }
+    places = [...new Set([...p.names, ...lastSources])].slice(0, 6);
+    if (!p.names.length) { status("Add at least one school, job or group.", true); $("h1").focus(); return; }
+    event("hill_history");
+  } else if (mode === "places") {
+    const p = picked(["p1", "p2"]);
+    if (p.bad || !p.names.length) { status("Pick each place from the list that appears as you type.", true); $(p.bad || "p1").focus(); return; }
+    places = p.names;
+  } else {
+    if (!chosen.pp) { status("Pick a name from the list. Only people already in our network appear there.", true); $("pp").focus(); return; }
+    person = chosen.pp;
+  }
+  const btn = fromHistory ? $("go2") : $("go");
+  btn.disabled = true; const label = btn.textContent; btn.textContent = "Tracing your paths…";
+  status("Searching __NODES__ people and organizations. This takes a few seconds…");
+  hideResults();
+  try {
+    const qs = places.map((p) => "place=" + encodeURIComponent(p)).join("&") + (person ? "&person=" + encodeURIComponent(person) : "");
+    const t = fromHistory ? "h" : String(tries + 1);
+    const r = await fetch(`/api/demo/hill/route?to=${encodeURIComponent(member.id)}&${qs}&try=${t}&ref=${encodeURIComponent(ref)}`);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 429) return status("You've reached the hourly limit for free searches. Sign up below for unlimited searches.", true), showSignup();
+    if (r.status === 503) return status("We just updated the map, and it's still loading. Try again in a minute.", true);
+    if (!r.ok) return status(d.detail || "Something went wrong. Please try again.", true);
+    if (!fromHistory) { tries += 1; event("hill_try"); }
+    lastSources = [...new Set([...lastSources, ...places])];
+    const found = (d.routes || []).filter((x) => x.steps);
+    if (found.length) return showRoute(d, found[0]);
+    noPath(fromHistory, person);
+  } catch (e) { status("Network error. Please try again.", true); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+$("go").addEventListener("click", () => run(false));
+$("go2").addEventListener("click", () => run(true));
+
+function noPath(fromHistory, person) {
+  event("hill_nopath");
+  if (fromHistory) {
+    historyTried = true; status("");
+    $("fbapply").href = member.url || "#"; $("fbapplyli").hidden = !member.url;
+    $("fallback").hidden = false; showSignup(); event("hill_fallback");
+    $("fallback").scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (tries >= MAX_TRIES) {
+    status("No route after " + MAX_TRIES + " tries. Let's use more of your background.", true);
+    $("tries").hidden = true; $("go").disabled = true;
+    $("s4").hidden = false; $("s4").scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  const left = MAX_TRIES - tries;
+  status(person ? "We couldn't trace a path from that person yet. Try someone else, or places you've been."
+                : "We couldn't trace a path from there yet. Try a bigger employer, or a college you attended.", true);
+  $("tries").textContent = left + (left === 1 ? " try" : " tries") + " left before we ask about more of your background";
+  $("tries").hidden = false;
+}
+
+function hideResults() { $("results").hidden = true; $("fallback").hidden = true; }
+function showSignup() { $("signup").hidden = false; }
+
+function showRoute(d, best) {
+  status("");
+  const to = d.to, who = to.title + " " + to.name;
+  $("summary").textContent = "You're " + best.steps + " steps from " + who + ".";
+  const cards = $("cards"); cards.innerHTML = "";
+  const card = el("div", "panel card");
+  const h = el("h3"); h.append(el("span", "", "From " + best.from), el("span", "n", best.steps + " steps")); card.appendChild(h);
+  const ol = el("ol", "chain");
+  ol.append(el("li", "node you", "You"), el("li", "rel", best.kind === "place" ? "worked or studied at" : "you know"));
+  best.path.forEach((s, j) => {
+    const last = j === best.path.length - 1;
+    ol.appendChild(el("li", "node" + (s.private ? " private" : "") + (last ? " end" : ""),
+                      j === 0 && best.kind === "place" ? "People at " + s.label : (last ? who : s.label)));
+    if (!last) ol.appendChild(el("li", "rel" + (s.weak ? " weak" : ""), rel(s.relation)));
+  });
+  card.appendChild(ol); cards.appendChild(card);
+  const others = d.routes.filter((x) => x !== best);
+  $("pathnote").textContent = (best.kind === "place"
+    ? "The first link is everyone who was at " + best.from + ", not one person you know. "
+    : "") + (others.some((x) => x.steps) ? "We also found " + others.filter((x) => x.steps).map((x) => x.steps + " steps from " + x.from).join(", ") + ". " : "")
+    + "Sign up to see the names of private individuals and to start from your own contacts.";
+  $("apply").href = to.url || "#"; $("applyli").hidden = !to.url;
+  const firstName = best.kind === "person" ? best.from : "[name]";
+  $("intro").value = "Hi " + firstName + ",\n\nI'm hoping to intern (or work) in " + who + "'s office" +
+    (best.kind === "place" ? ", and I saw we're both connected through " + best.from : "") +
+    ". Would you be comfortable introducing me to someone on their staff? I'm happy to send a short résumé you could forward.\n\nThank you!";
+  $("results").hidden = false; showSignup();
+  $("results").scrollIntoView({ behavior: "smooth", block: "start" });
+  event("hill_found");
+}
+
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("intro").value); $("copy").textContent = "Copied"; } catch (e) { $("intro").select(); }
+  event("hill_intro_copy");
+});
+$("apply").addEventListener("click", () => event("hill_apply_click"));
+$("fbapply").addEventListener("click", () => event("hill_apply_click"));
+$("restart").addEventListener("click", () => {
+  hideResults(); $("s4").hidden = true; $("s3").hidden = true; tries = 0; lastSources = [];
+  $("s2").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+// ---- sign-up (same endpoints as /demo/map) ----
+const note = () => ("[via hill" + (ref ? "-" + ref : "") + "]" + (member ? " [to " + member.name + "]" : "") +
+                    " [from " + lastSources.join("; ") + "]").slice(0, 900);
+let opened = false;
+$("email").addEventListener("focus", () => { if (!opened) { opened = true; event("hill_signup_open"); } });
+$("f").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const out = $("result"), btn = $("submit"), email = $("email").value.trim();
+  if (!email || !email.includes("@")) { out.className = "result err"; out.textContent = "Please enter a valid email address."; return; }
+  const tsEl = document.querySelector('#f [name="cf-turnstile-response"]');
+  btn.disabled = true; out.className = "result"; out.textContent = "Sending…";
+  try {
+    const r = await fetch("/request-access/submit", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, handle: null, note: note(), website: $("website").value || null,
+                             turnstile_token: tsEl ? tsEl.value : null }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok && d.success) { out.className = "result ok"; out.textContent = d.message; event("hill_signup_sent"); }
+    else { out.className = "result err"; out.textContent = d.error || "Something went wrong. Please try again later.";
+           if (window.turnstile) window.turnstile.reset(); btn.disabled = false; }
+  } catch (e) { out.className = "result err"; out.textContent = "Network error. Please try again."; btn.disabled = false; }
+});
+$("kf").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const out = $("kresult"), email = $("kemail").value.trim();
+  if (!email || !email.includes("@")) { out.className = "result err"; out.textContent = "Please enter a valid email address."; return; }
+  try {
+    const r = await fetch("/request-access/updates", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, source: "hill" + (ref ? "-" + ref : ""), website: $("kwebsite").value || null }) });
+    const d = await r.json().catch(() => ({}));
+    out.className = "result " + (r.ok && d.success ? "ok" : "err"); out.textContent = d.message || d.error || "Something went wrong.";
+    if (r.ok && d.success) event("hill_updates_sent");
+  } catch (e) { out.className = "result err"; out.textContent = "Network error. Please try again."; }
+});
+
+// ad links: /demo/hill?state=OH (&to=<bioguide id>)
+const preState = (params.get("state") || "").toUpperCase();
+if (STATES.some(([c]) => c === preState)) { sel.value = preState; loadState(preState, false); }
+if (!STATES.length) status("This page is still loading its member list. Please try again later.", true);
+</script>
+</body></html>

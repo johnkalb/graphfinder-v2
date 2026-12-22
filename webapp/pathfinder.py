@@ -5575,7 +5575,11 @@ async def map_result(request: Request, place: List[str] = Query(default=[]),
 
 _MAP_EVENTS = {"map_shown", "signup_open", "signup_sent", "updates_sent", "share", "example_shown",
                # inline sign-up on /demo and /demo/puzzle (2026-12-20); logged under their own names
-               "demo_signup_open", "demo_signup_sent", "puzzle_signup_open", "puzzle_signup_sent"}
+               "demo_signup_open", "demo_signup_sent", "puzzle_signup_open", "puzzle_signup_sent",
+               # /demo/hill funnel (2026-12-22)
+               "hill_state", "hill_member", "hill_try", "hill_found", "hill_nopath", "hill_history",
+               "hill_fallback", "hill_intro_copy", "hill_apply_click", "hill_signup_open", "hill_signup_sent",
+               "hill_updates_sent"}
 
 
 @app.get("/api/demo/map/event")
@@ -5586,9 +5590,209 @@ async def map_event(request: Request, e: str = Query(default="", max_length=20),
         return JSONResponse(status_code=400, content={"error": "unknown_event"})
     if _demo_rate_limited(request, "search"):
         return JSONResponse(status_code=429, content={"error": "rate_limited"})
-    name = e if e.startswith(("demo_", "puzzle_")) else "demo_map_" + e
+    name = e if e.startswith(("demo_", "puzzle_", "hill_")) else "demo_map_" + e
     _log_anonymous_event(getattr(request.state, "session_id", ""), name, {"ref": ref[:40]})
     return {"ok": True}
+
+
+# --- Paths to members of Congress for internships and jobs (/demo/hill, 2026-12-22) ----
+# Pick a state, then a member (new ones first), then where you start: places you
+# worked or studied, or a person already in the network (public figures only, as
+# in /demo; your own contacts need an account). Up to 3 tries in the page, then
+# it asks for more work and school history and tries everything at once.
+# Members come from hill_members.json.gz (build_hill_members.py, congress-
+# legislators "current", shipped nightly). A member is offered only if the graph
+# knows them as a verified public figure, so the path's end is never redacted.
+# Paths prefer real working ties: donations, news co-mentions and the like
+# can't carry an introduction, so they rank last.
+_HILL_PATH = DATA_DIR / "hill_members.json.gz"
+_hill_state = {"mtime": None, "data": None, "nodes": {}}
+_HILL_WEAK = {"DONATION", "NEWS_COMENTION", "CO_OCCURS_DOC", "WEAK_SOCIAL", "LOBBYING", "OTHER"}
+_HILL_MAX_SOURCES = 6
+
+
+def _hill_data():
+    """hill_members.json.gz, reloaded when the file changes; None if missing."""
+    try:
+        mtime = _HILL_PATH.stat().st_mtime
+    except OSError:
+        return None
+    if _hill_state["mtime"] != mtime:
+        try:
+            with gzip.open(_HILL_PATH, "rt", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            logger.exception("hill: members file unreadable")
+            return _hill_state["data"]
+        _hill_state.update(mtime=mtime, data=data, nodes={})
+    return _hill_state["data"]
+
+
+def _hill_member_node(m):
+    """The member's graph node if it is a verified public figure, else None (cached per graph)."""
+    g = _igraph_graph
+    key = (id(g), m.get("bioguide") or m["name"])
+    if key in _hill_state["nodes"]:
+        return _hill_state["nodes"][key]
+    verified = _load_demo_verified()
+    node = None
+    for n in m.get("names") or [m["name"]]:
+        cand = _puzzle_node(n)
+        if cand and cand.lower() in verified and not _person_namesake(cand):
+            node = cand
+            break
+    _hill_state["nodes"][key] = node
+    return node
+
+
+def _hill_member(bioguide):
+    data = _hill_data() or {}
+    return next((m for m in data.get("members", []) if m.get("bioguide") == bioguide), None)
+
+
+def _hill_title(m):
+    if m["chamber"] == "Senate":
+        return "Senator"
+    return "Delegate" if m["state"] in ("DC", "PR", "GU", "VI", "AS", "MP") else "Representative"
+
+
+def _hill_route(src, target):
+    """Best public-safe path src -> target, strong ties first; None if none. Cached."""
+    key = ("hill", src, target)
+    if key in _map_cache:
+        return _map_cache[key]
+    try:
+        paths = _puzzle_paths(src, target, exclude=[n for n in _map_exclude() if n not in (src, target)], k=3)
+    except Exception:
+        logger.exception("hill: path %s -> %s failed", src, target)
+        return None
+
+    def rank(p):
+        weak = sum(1 for s in p[:-1] if (s.get("relation") or "OTHER") in _HILL_WEAK)
+        return (weak, len(p), sum(1 for s in p[1:-1] if s.get("private")))
+    best = min(paths, key=rank) if paths else None
+    if len(_map_cache) >= _MAP_CACHE_MAX:
+        _map_cache.clear()
+    _map_cache[key] = best
+    return best
+
+
+def _hill_compute(sources, target):
+    """[{from, kind, steps, path}] per source (kind 'place' or 'person'), best first."""
+    jobs = [(node, kind, _map_threads.submit(_hill_route, node, target)) for node, kind in sources]
+    out = []
+    for node, kind, job in jobs:
+        try:
+            path = job.result(timeout=120)
+        except Exception:
+            logger.exception("hill: route failed")
+            path = None
+        label = _puzzle.clean(_get_label(node) or node)
+        if not path:
+            out.append({"from": label, "kind": kind, "steps": None, "path": []})
+            continue
+        steps = [{"label": s["label"], "private": s["private"], "relation": s.get("relation"),
+                  "weak": (s.get("relation") or "OTHER") in _HILL_WEAK} for s in path]
+        # "you -> people at the place" or "you -> the person you know" is the first step
+        out.append({"from": label, "kind": kind, "steps": len(path), "path": steps})
+    out.sort(key=lambda r: (r["steps"] is None, r["steps"] or 0))
+    return out
+
+
+@app.get("/demo/hill", response_class=HTMLResponse)
+async def hill_page(request: Request):
+    try:
+        page = Path(__file__).with_name("hill.html").read_text(encoding="utf-8")
+    except Exception:
+        logger.exception("hill page failed to load")
+        return HTMLResponse("<h1>Page unavailable</h1>", status_code=500)
+    if not _is_hooconnex(request):
+        page = page.replace("hooconnex.com", "sixdegrees.net").replace("hooconnex", "sixdegrees")
+    site_key = os.environ.get("TURNSTILE_SITE_KEY")
+    if site_key:
+        page = page.replace("__TURNSTILE_SCRIPT__",
+                            '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>')
+        page = page.replace("__TURNSTILE_WIDGET__", f'<div class="cf-turnstile" data-sitekey="{html.escape(site_key)}"></div>')
+    else:
+        page = page.replace("__TURNSTILE_SCRIPT__", "").replace("__TURNSTILE_WIDGET__", "")
+    data = _hill_data() or {}
+    states = data.get("states") or {}
+    present = sorted({m["state"] for m in data.get("members", [])}, key=lambda s: states.get(s, s))
+    page = page.replace("__STATES__", json.dumps([[s, states.get(s, s)] for s in present]).replace("<", "\\u003c"))
+    page = page.replace("__NODES__", _graph_size_words()[1])
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_hill_view",
+                         {"ref": (request.query_params.get("ref") or "")[:40],
+                          "state": (request.query_params.get("state") or "")[:2]})
+    return HTMLResponse(_with_web_analytics(page, request), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/demo/hill/members")
+async def hill_members(request: Request, state: str = Query(default="", max_length=2)):
+    """Sitting members for a state: new in their chamber first, then senators, then House by district."""
+    if _demo_rate_limited(request, "search"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    data = _hill_data()
+    if not data:
+        return JSONResponse(status_code=503, content={"error": "not_ready"})
+    st = state.upper()
+    if st not in (data.get("states") or {}):
+        return JSONResponse(status_code=400, content={"error": "unknown_state"})
+    ready = _graph_backend_ready()
+    members = [m for m in data["members"] if m["state"] == st]
+    out = [{"id": m["bioguide"], "name": m["name"], "title": _hill_title(m), "chamber": m["chamber"],
+            "district": m["district"], "party": m["party"], "new": m["new"], "since": m["since"],
+            "url": m["url"], "available": bool(ready and _hill_member_node(m))} for m in members]
+    return {"state": data["states"][st], "congress_start": data.get("congress_start"), "members": out}
+
+
+@app.get("/api/demo/hill/route")
+async def hill_route(request: Request, to: str = Query(default="", max_length=10),
+                     place: List[str] = Query(default=[]), person: str = Query(default="", max_length=200)):
+    m = _hill_member(to.strip())
+    if not m:
+        return JSONResponse(status_code=400, content={"error": "unknown_member",
+                            "detail": "Pick a member of Congress from the list."})
+    if not _graph_backend_ready():
+        return JSONResponse(status_code=503, content={"error": "warming_up"})
+    target = _hill_member_node(m)
+    if not target:
+        return JSONResponse(status_code=400, content={"error": "member_not_in_graph",
+                            "detail": "We can't trace paths to this member yet. Try another member."})
+    verified = _load_demo_verified()
+    sources = []
+    for p in place[:_HILL_MAX_SOURCES]:
+        p = (p or "").strip()[:300]
+        if not p:
+            continue
+        node = p if p in _igraph_name_to_idx else _resolve_name(p)
+        if not _map_place_ok(node, verified):
+            return JSONResponse(status_code=400, content={"error": "pick_from_list",
+                                "detail": "Pick each place from the suggestions."})
+        if (node, "place") not in sources:
+            sources.append((node, "place"))
+    who = person.strip()
+    if who:
+        node = _puzzle_node(who)
+        if not node or node.lower() not in verified or not _puzzle_pickable(node) or node == target:
+            return JSONResponse(status_code=400, content={"error": "person_not_in_network",
+                                "detail": "That person isn't in our public network. Pick a name from the "
+                                          "suggestions, or sign up and add your own contacts."})
+        sources.append((node, "person"))
+    if not sources:
+        return JSONResponse(status_code=400, content={"error": "no_start",
+                            "detail": "Add a place you've worked or studied, or a person you know."})
+    if _demo_rate_limited(request, "path"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    loop = asyncio.get_running_loop()
+    routes = await loop.run_in_executor(None, _hill_compute, sources[:_HILL_MAX_SOURCES], target)
+    _log_anonymous_event(getattr(request.state, "session_id", ""), "demo_hill",
+                         {"to": m["bioguide"], "sources": len(sources), "person": bool(who),
+                          "steps": [r["steps"] for r in routes],
+                          "try": (request.query_params.get("try") or "")[:2],
+                          "ref": (request.query_params.get("ref") or "")[:40]})
+    return {"to": {"id": m["bioguide"], "name": m["name"], "title": _hill_title(m), "chamber": m["chamber"],
+                   "state": m["state"], "district": m["district"], "url": m["url"], "new": m["new"]},
+            "routes": routes}
 
 
 @app.get("/api/admin/puzzle/preview")
