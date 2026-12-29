@@ -105,7 +105,7 @@ WORKS_FOR - one works for, serves under, was appointed/hired by, or is an aide/s
 ADVISOR - one advises or counsels the other
 BUSINESS_PARTNER - co-founded or co-run a business or deal together
 WORKED_WITH - colleagues on the same team, campaign ticket, administration, firm, band, or sports team at the same time
-CO_STAR - acted or performed together in the same production
+CO_STAR - both are real performers who acted or performed together in the same production. A character is not a co-star: in "Al Pacino as Roy Cohn", Roy Cohn is a role, so an actor and the person or character someone plays is NONE
 MET_WITH - met in person, held talks, negotiated face to face
 LAWYER_CLIENT - one is the other's lawyer
 MENTOR - one mentored or coached the other
