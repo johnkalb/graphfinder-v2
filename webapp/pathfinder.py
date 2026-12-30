@@ -109,6 +109,42 @@ def _allowed_hosts() -> set:
             | _HOOCONNEX_HOSTS | _LOCAL_HOSTS)
 
 
+# --- Open hooconnex: guests (2026-12-30, Builders program step 0) -------------
+# hooconnex.com no longer needs an account to search and find paths. Guests
+# (no valid Access sign-in) may use only the routes below; everything else
+# answers 401, or sends a browser to /signin. Default-deny, so a new route is
+# members-only unless it is added here on purpose. sixdegrees.net is
+# unchanged: Cloudflare Access still covers all of it.
+_GUEST_OPEN_EXACT = {
+    "/", "/welcome", "/terms", "/faq", "/signin", "/health", "/ready", "/favicon.ico",
+    "/demo", "/request-access", "/contact-psi.js",   # page script, no data
+    "/api/search", "/api/path", "/api/entity", "/api/entity/news", "/api/evidence",
+    "/api/relation-info", "/api/category-info", "/api/methodology", "/api/crawlie", "/api/human",
+}
+_GUEST_OPEN_PREFIXES = ("/demo/", "/api/demo/", "/request-access/",
+                        "/api/internal/user-links")   # token-checked sync endpoints
+
+
+def _guest_path_open(path: str) -> bool:
+    return path in _GUEST_OPEN_EXACT or path.startswith(_GUEST_OPEN_PREFIXES)
+
+
+def _is_guest(request: Optional[Request]) -> bool:
+    """A visitor to hooconnex with no valid sign-in."""
+    return _is_hooconnex(request) and not _request_user_email(request)
+
+
+@app.middleware("http")
+async def hooconnex_guest_gate(request: Request, call_next):
+    path = request.url.path
+    if _is_hooconnex(request) and not _guest_path_open(path) and not _request_user_email(request):
+        if request.method == "GET" and "text/html" in (request.headers.get("accept") or ""):
+            from urllib.parse import quote
+            return RedirectResponse("/signin?next=" + quote(path, safe="/"), status_code=302)
+        return JSONResponse(status_code=401, content={"error": "sign_in_required"})
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def only_known_hosts(request: Request, call_next):
     host = (request.headers.get("host") or "").split(":")[0].strip().lower()
@@ -845,6 +881,13 @@ def _request_user_email(request: Optional[Request]) -> Optional[str]:
     assertion = request.headers.get("Cf-Access-Jwt-Assertion")
     if assertion:
         return _verify_cf_access_jwt_email(assertion)
+    # Open hooconnex (2026-12-30): most paths are no longer behind Access, so
+    # Cloudflare sends no assertion header there. A signed-in browser still
+    # carries the CF_Authorization cookie, the same signed JWT; check it the
+    # same way (signature, expiry, audience).
+    cookie = request.cookies.get("CF_Authorization")
+    if cookie and cookie.count(".") == 2:
+        return _verify_cf_access_jwt_email(cookie)
     return None
 
 
@@ -2186,8 +2229,14 @@ def _load_congress_ties():
 
 
 @app.get("/api/evidence")
-async def get_evidence(src: str = Query(...), tgt: str = Query(...), rel: str = Query(...)):
+async def get_evidence(request: Request, src: str = Query(...), tgt: str = Query(...), rel: str = Query(...)):
     """Return evidence (snippets + sources) for a specific relationship edge."""
+    if _is_guest(request):
+        # guests: sources for links between public names only (2026-12-30)
+        if not (_guest_safe_name(src) and _guest_safe_name(tgt)):
+            return {"evidence": []}
+        if _demo_rate_limited(request, "guest_evidence"):
+            return _guest_limited()
     if rel in ("CONGRESS_COLLEAGUE", "CONGRESS_WEAK_TIE"):
         a, b = sorted([src.lower(), tgt.lower()])
         hit = _load_congress_ties().get(f"{a}|{b}")
@@ -2651,6 +2700,11 @@ def search(request: Request, q: str = Query(default=""),
     # stall every other request on the event loop the way async def did
     if not q or len(q.strip()) < 2:
         return []
+    if _is_guest(request):
+        # guests: public figures and organizations only (2026-12-30)
+        if _demo_rate_limited(request, "guest_search"):
+            return _guest_limited()
+        return [e for e in _find_entry(q.strip()) if _guest_safe_name(e.get("canonical"))]
     if not sid or seq < 0:                       # older pages, other callers
         _log_tester_usage(request, "search", {"query": q.strip()})
         return _find_entry(q.strip())
@@ -2667,6 +2721,20 @@ async def path(request: Request, src_name: str = Query(default=""), tgt_name: st
                exclude: List[str] = Query(default=[])):
     if not src_name or not tgt_name:
         return {"error": "Both src_name and tgt_name required"}
+    guest = _is_guest(request)
+    if guest:
+        # guests (2026-12-30): public end points only, a bot check, rate limits,
+        # and the result redacted by _guest_redact_result below
+        if not (_guest_safe_name(src_name) and _guest_safe_name(tgt_name)):
+            return {"error": "Without an account you can search public figures and organizations. "
+                             "Pick names from the suggestions, or sign in."}
+        if not _human_ok(request):
+            return JSONResponse(status_code=403, content={"error": "human_check"})
+        if _demo_rate_limited(request, "guest_path"):
+            return _guest_limited()
+        exclude = [x for x in exclude if _guest_safe_name(x)]
+        src_via = src_via if _guest_safe_name(src_via) else ""
+        tgt_via = tgt_via if _guest_safe_name(tgt_via) else ""
     exclude = [x.strip() for x in exclude if x and x.strip()][:MAX_EXCLUDE] or None
     if not _graph_backend_ready():
         # Cold-boot warm-up window (see _warm_up_graph()) -- never load the
@@ -2732,6 +2800,8 @@ async def path(request: Request, src_name: str = Query(default=""), tgt_name: st
         cached_fb = mentioned_with_fallback.get_cached_only(
             src_name.strip(), tgt_name.strip(), str(DATA_DIR / "mentioned_with_cache.db"))
         res["fallback_cached"] = cached_fb
+    if guest:
+        return _guest_redact_result(res)
     return res
 
 
@@ -2832,12 +2902,26 @@ async def category_info(cat: str = Query(default="")):
     }
 
 @app.get("/api/entity")
-async def entity_info(name: str = Query(default=""), limit: int = Query(default=12, ge=1, le=40)):
+async def entity_info(request: Request, name: str = Query(default=""),
+                      limit: int = Query(default=12, ge=1, le=40)):
     """Identity card for a single name: who this person is connected to,
     so a user can tell two same-named people apart before running a path
     (e.g. which "Louis Cohen"). Graph-only and instant -- no network
     calls. Live news headlines are a separate opt-in round-trip
     (/api/entity/news), never fetched inline here."""
+    if _is_guest(request):
+        # guests: public names only, and only their public connections
+        if not _guest_safe_name(name):
+            return {"found": False}
+        if _demo_rate_limited(request, "guest_entity"):
+            return _guest_limited()
+        info = _entity_info(name, 40)
+        if not info.get("found") or not _guest_safe_name(info.get("name")):
+            return {"found": False}
+        conns = [c for c in info["connections"] if _guest_safe_name(c.get("name")) and _guest_safe_name(c.get("label"))]
+        info["connections"] = conns[:limit]
+        info["aliases"] = [a for a in info.get("aliases") or [] if _guest_safe_name(a)]
+        return info
     return _entity_info(name, limit)
 
 
@@ -2910,7 +2994,7 @@ def _entity_info(name, limit=12):
 
 
 @app.get("/api/entity/news")
-async def entity_news(name: str = Query(default="")):
+async def entity_news(request: Request, name: str = Query(default="", max_length=200)):
     """Opt-in live GDELT headline lookup for one name -- the "get more
     information" action on the identity card. Its own round-trip because
     the GDELT DOC query can take several seconds (same reasoning as
@@ -2918,6 +3002,11 @@ async def entity_news(name: str = Query(default="")):
     q = name.strip()
     if not q:
         return {"name": q, "articles": [], "unavailable": False}
+    if _is_guest(request):
+        if not _guest_safe_name(q):
+            return {"name": q, "articles": [], "unavailable": False}
+        if _demo_rate_limited(request, "guest_news"):
+            return _guest_limited()
     import asyncio
     loop = asyncio.get_event_loop()
     res = await loop.run_in_executor(None, mentioned_with_fallback.get_single_name_news, q)
@@ -4298,10 +4387,14 @@ document.getElementById('f').addEventListener('submit', async (ev) => {
 _DEMO_VERIFIED_PATH = DATA_DIR / "verified_people.json.gz"
 _demo_verified = None
 _demo_verified_mtime = None
-_DEMO_LIMITS = {"search": (240, 3600), "path": (20, 3600)}   # per IP: (requests, window seconds)
-_DEMO_GLOBAL_PATH_LIMIT = (600, 3600)
+_DEMO_LIMITS = {"search": (240, 3600), "path": (20, 3600),   # per IP: (requests, window seconds)
+                # hooconnex guests on the main page (2026-12-30)
+                "guest_search": (600, 3600), "guest_path": (30, 3600), "guest_entity": (300, 3600),
+                "guest_evidence": (300, 3600), "guest_news": (60, 3600), "guest_human": (30, 3600)}
+# all clients together, per kind
+_DEMO_GLOBAL_LIMITS = {"path": (600, 3600), "guest_path": (1500, 3600), "guest_news": (600, 3600)}
 _demo_hits = {}
-_demo_global_hits = collections.deque()
+_demo_global_hits = collections.defaultdict(collections.deque)
 _demo_lock = threading.Lock()
 
 
@@ -4333,13 +4426,14 @@ def _demo_rate_limited(request: Request, kind: str) -> bool:
             q.popleft()
         if len(q) >= limit:
             return True
-        if kind == "path":
-            g_limit, g_window = _DEMO_GLOBAL_PATH_LIMIT
-            while _demo_global_hits and _demo_global_hits[0] < now - g_window:
-                _demo_global_hits.popleft()
-            if len(_demo_global_hits) >= g_limit:
+        if kind in _DEMO_GLOBAL_LIMITS:
+            g_limit, g_window = _DEMO_GLOBAL_LIMITS[kind]
+            gq = _demo_global_hits[kind]
+            while gq and gq[0] < now - g_window:
+                gq.popleft()
+            if len(gq) >= g_limit:
                 return True
-            _demo_global_hits.append(now)
+            gq.append(now)
         q.append(now)
         if len(_demo_hits) > 50_000:          # bound memory: drop idle clients
             for key in [k for k, v in _demo_hits.items() if not v or v[-1] < now - 3600]:
@@ -4374,6 +4468,146 @@ def _demo_redact_paths(paths, verified):
                           "private": private, "relation": st.get("relation"), "cats": st.get("cats") or []})
         out.append({"length": p.get("length"), "band": p.get("band"), "path": steps})
     return out
+
+
+# --- hooconnex guests on the main page (2026-12-30) ---------------------------
+# Guests see verified public figures and organizations by name; every other
+# person is "A private individual" (Builders spec section 4). Stricter than the
+# demo's test: an unverified name must look like an organization, not merely
+# fail the 2-3-word person test, because guests can search any name.
+_GUEST_PRIVATE_LABEL = "A private individual"
+# Optional: lowercased names the harvest DB types as ORG/COMPANY/NONPROFIT and
+# never as a person, so "Goldman Sachs" (two words, no org word) can be shown
+# to guests. Without the file such names stay hidden -- the safe side.
+_GUEST_ORGS_PATH = DATA_DIR / "org_names.json.gz"
+_guest_orgs = (None, set())          # (mtime, names)
+
+
+def _load_guest_orgs():
+    global _guest_orgs
+    try:
+        mtime = _GUEST_ORGS_PATH.stat().st_mtime
+    except OSError:
+        return _guest_orgs[1]
+    if mtime != _guest_orgs[0]:
+        try:
+            with gzip.open(_GUEST_ORGS_PATH, "rt", encoding="utf-8") as f:
+                _guest_orgs = (mtime, {n.lower() for n in json.load(f)})
+        except (OSError, ValueError):
+            logger.exception("org_names.json.gz unreadable")
+            _guest_orgs = (mtime, set())
+    return _guest_orgs[1]
+
+
+def _guest_safe_name(name) -> bool:
+    """May a guest see this name? Verified public figures, typed organizations,
+    and names that read as organizations (an org word, a joiner like "of", or
+    one word)."""
+    name = (name or "").strip()
+    if not name:
+        return False
+    if name.lower() in _load_demo_verified() or name.lower() in _load_guest_orgs():
+        return True
+    if _looks_like_person(name) or _person_namesake(name):
+        return False
+    return bool(_ORG_WORDS.search(name) or _ORG_JOINERS.search(name) or len(name.split()) == 1
+                or " (in " in name or " (classes of " in name)
+
+
+_GUEST_STEP_KEYS = ("node", "label", "relation", "prob", "cats", "deceased", "sci", "org")
+_GUEST_RESULT_KEYS = ("paths", "src_found", "tgt_found", "deceased_excluded", "src_public", "tgt_public",
+                      "fallback_cached", "error", "detail")
+
+
+def _guest_redact_result(res: dict) -> dict:
+    """A guest's copy of a /api/path result: listed fields only, no cached
+    narrative (it names everyone on the path), private people anonymous."""
+    out = {k: res[k] for k in _GUEST_RESULT_KEYS if k in res}
+    paths = []
+    for p in res.get("paths") or []:
+        q = {k: v for k, v in p.items() if k != "path" and isinstance(v, (int, float, str, bool, type(None)))}
+        steps = []
+        for st in p.get("path") or []:
+            s = {k: st.get(k) for k in _GUEST_STEP_KEYS}
+            if not (_guest_safe_name(st.get("node")) and _guest_safe_name(st.get("label") or st.get("node"))):
+                s.update(node="", label=_GUEST_PRIVATE_LABEL, sci=None, deceased=None, org=False, private=True)
+            steps.append(s)
+        q["path"] = steps
+        paths.append(q)
+    if "paths" in res:
+        out["paths"] = paths
+    return out
+
+
+# Bot check for guests (Turnstile, once per few hours): /api/human swaps a
+# Turnstile token for a signed cookie tied to the client IP; guest path
+# searches need it. Off when Turnstile isn't configured (local runs).
+_HUMAN_COOKIE = "hc_human"
+_HUMAN_TTL = 6 * 3600
+
+
+def _human_key():
+    secret = os.environ.get("TURNSTILE_SECRET_KEY")
+    return hashlib.sha256(b"hooconnex-human|" + secret.encode()).digest() if secret else None
+
+
+def _human_sig(key, exp: int, ip: str) -> str:
+    import hmac
+    return hmac.new(key, f"{exp}|{ip}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def _human_ok(request: Request) -> bool:
+    import hmac
+    key = _human_key()
+    if key is None:
+        return True
+    try:
+        exp_s, sig = (request.cookies.get(_HUMAN_COOKIE) or "").split(".", 1)
+        exp = int(exp_s)
+    except ValueError:
+        return False
+    return exp > time.time() and hmac.compare_digest(sig, _human_sig(key, exp, _demo_client_ip(request)))
+
+
+class HumanCheck(BaseModel):
+    token: str = Field(..., max_length=4096)
+
+
+@app.post("/api/human")
+async def human_check(request: Request, req: HumanCheck):
+    if _demo_rate_limited(request, "guest_human"):
+        return JSONResponse(status_code=429, content={"error": "rate_limited"})
+    ip = _demo_client_ip(request)
+    loop = asyncio.get_event_loop()
+    if not await loop.run_in_executor(None, _turnstile_ok, req.token, ip):
+        return JSONResponse(status_code=403, content={"error": "human_check_failed"})
+    key = _human_key()
+    resp = JSONResponse({"ok": True})
+    if key is not None:
+        exp = int(time.time()) + _HUMAN_TTL
+        resp.set_cookie(_HUMAN_COOKIE, f"{exp}.{_human_sig(key, exp, ip)}", max_age=_HUMAN_TTL,
+                        httponly=True, secure=True, samesite="lax")
+    return resp
+
+
+def _guest_limited():
+    return JSONResponse(status_code=429, content={
+        "error": "Too many requests from your network for now. Try again in an hour, or sign in."})
+
+
+@app.get("/signin")
+async def signin(request: Request, next: str = Query(default="/", max_length=500)):
+    """Sign-in entry for hooconnex. Cloudflare Access covers this path, so a
+    request that reaches here has signed in; send it on. Only local paths."""
+    dest = next if re.fullmatch(r"/(?![/\\])[^\s\\]*", next or "") else "/"
+    if _request_user_email(request):
+        return RedirectResponse(dest, status_code=302)
+    return HTMLResponse(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'><title>Sign in</title></head>"
+        "<body style='font-family:sans-serif;max-width:560px;margin:3rem auto;line-height:1.5'>"
+        "<h1>Sign in</h1><p>Signing in is for members. You can search public figures and organizations "
+        "without an account on the <a href='/'>main page</a>, or <a href='/request-access'>ask to join</a>.</p>"
+        "</body></html>", status_code=200)
 
 
 def _graph_size_words():
@@ -8643,8 +8877,33 @@ loadQueue();
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
+    if _is_guest(request):
+        if request.query_params.get("signin"):
+            return RedirectResponse("/signin", status_code=302)
+        return HTMLResponse(_hooconnex_guest_page(request), headers={"Cache-Control": "no-cache"})
     page = _hooconnex_page() if _is_hooconnex(request) else HTML_TEMPLATE
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+def _hooconnex_guest_page(request: Request):
+    """The hooconnex main page for a visitor who isn't signed in (2026-12-30):
+    a guest banner with Sign in, members-only controls hidden, Turnstile for
+    the bot check, and window.HC_GUEST for the page script."""
+    page = _hooconnex_page()
+    site_key = os.environ.get("TURNSTILE_SITE_KEY") or ""
+    head = ("<style>#suggest-btn, #qa-ask-box, #psi-section, #mylinks-section { display: none !important; }\n"
+            "#guest-bar { background:#161b22; border:1px solid #1f6feb; border-radius:8px; padding:0.7rem 1rem;"
+            " margin:0 0 1rem; font-size:0.9rem; color:#c9d1d9; }\n#guest-bar a { color:#58a6ff; }\n"
+            "#human-check { margin: 1rem 0; }</style>\n"
+            f"<script>window.HC_GUEST = true; window.HC_TS_KEY = {json.dumps(site_key)};</script>\n")
+    if site_key:
+        head += '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>\n'
+    bar = ('<div id="guest-bar">You&rsquo;re searching as a guest: public figures and organizations are shown by '
+           'name, and other people appear as &ldquo;A private individual&rdquo;. '
+           '<a href="/signin">Sign in</a> to use your own contacts.</div>\n'
+           '  <div id="crawlie-ticker">')
+    page = page.replace("</head>", head + "</head>", 1).replace('<div id="crawlie-ticker">', bar, 1)
+    return _with_web_analytics(page, request)
 
 
 _hooconnex_html = None
@@ -9457,6 +9716,13 @@ async function findPath() {
     });
     const data = await res.json();
     let html = '';
+    if (data.error === 'human_check' && window.HC_GUEST) {
+      // guests pass a one-time bot check (Turnstile), then the search reruns
+      btn.disabled = false;
+      btn.textContent = '🔍 Find Path';
+      if (await hcHumanCheck()) findPath();
+      return;
+    }
     if (data.error === 'warming_up') {
       state._warmupRetries = (state._warmupRetries || 0) + 1;
       if (state._warmupRetries <= 20) {
@@ -9494,7 +9760,7 @@ async function findPath() {
       if (data.fallback_cached && data.fallback_cached.found) {
         // Cached positive -- render immediately, no extra round-trip.
         renderFallbackCard(data.fallback_cached, state.src.selected, state.tgt.selected);
-      } else if (!data.fallback_cached && data.src_found && data.tgt_found) {
+      } else if (!data.fallback_cached && data.src_found && data.tgt_found && !window.HC_GUEST) {
         // No cache entry yet (cached negatives render nothing -- we already
         // confirmed there's no connection, the "no path found" message above covers it).
         fetchFallback(state.src.selected, state.tgt.selected, myGen);
@@ -9559,7 +9825,7 @@ async function findPath() {
           if (step.deceased) {
             nodeHtml += ' <span title="Deceased ' + escHtml(step.deceased) + ' \u2014 cannot make an introduction" style="color:#8b949e;font-size:0.8em;margin-left:3px;">\u271d</span>';
           }
-          if (i > 0 && i < p.path.length - 1) {
+          if (i > 0 && i < p.path.length - 1 && !step.private) {
             // a go-between can be the wrong person of the same name (or just
             // someone the user won't go through): let them route around it
             const xi = 'x' + Math.random().toString(36).slice(2);
@@ -9603,7 +9869,7 @@ async function findPath() {
       html += '<div class="path-note">Viability = estimated probability the chain would pass a warm introduction at each step (each person would take the call). Multiple alternate paths shown — your own knowledge may favor a different one.</div>';
     }
     document.getElementById('results').innerHTML = html;
-    if (data.paths && data.paths.length > 0 && !data.narrative) {
+    if (data.paths && data.paths.length > 0 && !data.narrative && !window.HC_GUEST) {
       fetchNarrative(data.paths[0], myGen);
     }
   } catch(e) {
@@ -9611,6 +9877,34 @@ async function findPath() {
   }
   btn.disabled = false;
   btn.textContent = '🔍 Find Path';
+}
+
+// Guests' bot check (2026-12-30): show a Turnstile widget above the results;
+// once solved, /api/human sets a cookie for a few hours. Resolves true when
+// the cookie is set.
+function hcHumanCheck() {
+  return new Promise(resolve => {
+    const results = document.getElementById('results');
+    results.innerHTML = '<div id="human-check"><div class="no-path">One quick check that you&rsquo;re a person, then your search runs.</div><div id="human-widget"></div></div>';
+    const start = () => {
+      if (!window.turnstile) { setTimeout(start, 300); return; }
+      window.turnstile.render('#human-widget', {
+        sitekey: window.HC_TS_KEY,
+        callback: async token => {
+          try {
+            const r = await fetch('/api/human', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                  body: JSON.stringify({ token }) });
+            if (r.ok) { results.innerHTML = ''; resolve(true); return; }
+          } catch (e) { /* falls through */ }
+          results.innerHTML = '<div class="error-msg">The check didn&rsquo;t go through. Reload the page and try again.</div>';
+          resolve(false);
+        },
+        'error-callback': () => { results.innerHTML = '<div class="error-msg">The check couldn&rsquo;t load. Reload the page and try again.</div>'; resolve(false); },
+      });
+    };
+    if (!window.HC_TS_KEY) { resolve(false); return; }
+    start();
+  });
 }
 
 async function fetchNarrative(topPath, gen) {
@@ -9961,6 +10255,7 @@ let _lookupOk = null;
 async function lookupAvailable() {
   // contact lookup (beta, /contact-lookup): shown only to users it's open to
   if (_lookupOk === null) {
+    if (window.HC_GUEST) return false;
     _lookupOk = fetch('/api/lookup/status').then(r => r.ok).catch(() => false);
   }
   return _lookupOk;
@@ -10476,6 +10771,7 @@ function contactPsiNamesAndInfo(contacts) {
 let myLinksEnabled = false;   // set once /api/my/links answers (user is in the beta)
 async function myLinksLoad() {
   let res;
+  if (window.HC_GUEST) return;   // guests have no links (members only)
   try { res = await fetch('/api/my/links'); } catch (e) { return; }
   if (!res.ok) return;   // not in the beta: the panel stays hidden
   myLinksEnabled = true;
