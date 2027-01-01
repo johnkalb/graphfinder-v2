@@ -442,8 +442,10 @@ async function contactPsiMatch(names, info = {}, onStatus = () => {}) {
       const quota = await qr.json();
       if (queries.length > quota.daily_points + quota.bulk_points) {
         throw new Error(`This file has ${names.length.toLocaleString()} contacts. You can check about `
-          + `${quota.contacts_now.toLocaleString()} right now (${quota.daily_contacts.toLocaleString()} a day, plus a one-time `
-          + `allowance of ${quota.bulk_contacts.toLocaleString()} for your first big upload). Split the file, or try again tomorrow.`);
+          + `${quota.contacts_now.toLocaleString()} right now (${quota.daily_contacts.toLocaleString()} a day`
+          + (quota.bulk_contacts ? `, plus a one-time allowance of ${quota.bulk_contacts.toLocaleString()} for your first big upload)`
+                                 : `)`)
+          + `. Split the file, or try again tomorrow.`);
       }
     }
   } catch (e) {

@@ -5,7 +5,7 @@ import asyncio
 import concurrent.futures
 import functools
 import logging
-import collections, gzip, threading, time
+import collections, gzip, secrets, threading, time
 from pathlib import Path
 from typing import List, Optional
 from datetime import datetime, timedelta, timezone
@@ -120,8 +120,15 @@ _GUEST_OPEN_EXACT = {
     "/demo", "/request-access", "/contact-psi.js",   # page script, no data
     "/api/search", "/api/path", "/api/entity", "/api/entity/news", "/api/evidence",
     "/api/relation-info", "/api/category-info", "/api/methodology", "/api/crawlie", "/api/human",
+    "/api/human/status",
+    # Builders page + anonymous contact matching (2026-12-31): the contact list
+    # stays in the browser; oprf-eval needs the bot check and a per-network cap
+    "/builders", "/builders/waitlist",
+    "/api/contacts/manifest-meta", "/api/contacts/quota", "/api/contacts/oprf-eval",
+    "/api/contacts/manifest-fuzzy",
 }
-_GUEST_OPEN_PREFIXES = ("/demo/", "/api/demo/", "/request-access/",
+_GUEST_OPEN_PREFIXES = ("/demo/", "/api/demo/", "/request-access/", "/builders/",
+                        "/api/contacts/manifest-exact/",
                         "/api/internal/user-links")   # token-checked sync endpoints
 
 
@@ -137,7 +144,8 @@ def _is_guest(request: Optional[Request]) -> bool:
 @app.middleware("http")
 async def hooconnex_guest_gate(request: Request, call_next):
     path = request.url.path
-    if _is_hooconnex(request) and not _guest_path_open(path) and not _request_user_email(request):
+    if (_is_hooconnex(request) and not _guest_path_open(path) and not _request_user_email(request)
+            and not (_builder_path(path) and _builder_email(request))):   # builders: link-adding only
         if request.method == "GET" and "text/html" in (request.headers.get("accept") or ""):
             from urllib.parse import quote
             return RedirectResponse("/signin?next=" + quote(path, safe="/"), status_code=302)
@@ -2509,9 +2517,46 @@ def _psi_bulk_take(email, n):
     return True
 
 
+# Guests (2026-12-31, /builders "use your contacts anonymously"): matching runs
+# in the browser as for members, but each network (client IP) gets its own small
+# daily budget, no bulk allowance, and must pass the bot check first. The cap
+# limits anyone using the check to test whether private people are in the data.
+GUEST_PSI_DAILY_CONTACTS = 100
+_guest_psi_used = {}                       # (ip, utc day) -> points used
+_guest_psi_lock = threading.Lock()
+
+
+def _guest_psi_budget() -> int:
+    return GUEST_PSI_DAILY_CONTACTS * PSI_POINTS_PER_CONTACT * 2   # exact + sound-alike per contact
+
+
+def _guest_psi_left(ip: str) -> int:
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    with _guest_psi_lock:
+        return max(0, _guest_psi_budget() - _guest_psi_used.get((ip, day), 0))
+
+
+def _guest_psi_take(ip: str, n: int) -> bool:
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    with _guest_psi_lock:
+        for k in [k for k in _guest_psi_used if k[1] != day]:
+            del _guest_psi_used[k]
+        used = _guest_psi_used.get((ip, day), 0)
+        if used + n > _guest_psi_budget():
+            return False
+        _guest_psi_used[(ip, day)] = used + n
+        return True
+
+
 @app.get("/api/contacts/quota")
 async def contacts_quota(request: Request):
     """How many contacts this user can check right now (daily + bulk)."""
+    if _is_guest(request):
+        left = _guest_psi_left(_demo_client_ip(request))
+        per = PSI_POINTS_PER_CONTACT * 2
+        return {"points_per_contact": per, "daily_points": left, "bulk_points": 0,
+                "contacts_now": left // per, "daily_contacts": GUEST_PSI_DAILY_CONTACTS, "bulk_contacts": 0,
+                "guest": True}
     user = _request_user_email(request) or "anonymous"
     daily = contact_psi_app.remaining_daily(user)
     bulk = _psi_bulk_left(user)
@@ -2550,9 +2595,17 @@ async def contacts_oprf_eval(body: OPRFEvalRequest, request: Request):
         return JSONResponse(status_code=409, content={"detail": "unknown key version"})
     if len(body.points) > contact_psi_app.REQUEST_MAX_POINTS:
         return JSONResponse(status_code=400, content={"detail": "too many points in one request"})
-    user = _request_user_email(request) or "anonymous"
-    if not contact_psi_app.consume_quota(user, len(body.points)) and not _psi_bulk_take(user, len(body.points)):
-        return JSONResponse(status_code=429, headers={"Retry-After": "86400"}, content={"detail": "daily OPRF point quota exceeded"})
+    if _is_guest(request):
+        if not _human_ok(request):
+            return JSONResponse(status_code=403, content={"detail": "human_check"})
+        if not _guest_psi_take(_demo_client_ip(request), len(body.points)):
+            return JSONResponse(status_code=429, headers={"Retry-After": "86400"}, content={
+                "detail": f"Without an account you can check {GUEST_PSI_DAILY_CONTACTS} contacts a day. "
+                          "Try again tomorrow, or become a builder."})
+    else:
+        user = _request_user_email(request) or "anonymous"
+        if not contact_psi_app.consume_quota(user, len(body.points)) and not _psi_bulk_take(user, len(body.points)):
+            return JSONResponse(status_code=429, headers={"Retry-After": "86400"}, content={"detail": "daily OPRF point quota exceeded"})
     points = []
     try:
         for encoded in body.points:
@@ -2723,14 +2776,19 @@ async def path(request: Request, src_name: str = Query(default=""), tgt_name: st
         return {"error": "Both src_name and tgt_name required"}
     guest = _is_guest(request)
     if guest:
-        # guests (2026-12-30): public end points only, a bot check, rate limits,
-        # and the result redacted by _guest_redact_result below
-        if not (_guest_safe_name(src_name) and _guest_safe_name(tgt_name)):
-            return {"error": "Without an account you can search public figures and organizations. "
-                             "Pick names from the suggestions, or sign in."}
+        # guests (2026-12-30): a bot check, rate limits, and the result redacted
+        # by _guest_redact_result below. One end may be a private person (a
+        # contact matched in the guest's browser, 2026-12-31, user OK); the
+        # other must be public. The private end comes back anonymous too.
+        src_ok, tgt_ok = _guest_safe_name(src_name), _guest_safe_name(tgt_name)
+        if not (src_ok or tgt_ok):
+            return {"error": "Without an account, one end of the path must be a public figure or organization. "
+                             "Pick a name from the suggestions.", "build_cta": True}
         if not _human_ok(request):
             return JSONResponse(status_code=403, content={"error": "human_check"})
         if _demo_rate_limited(request, "guest_path"):
+            return _guest_limited()
+        if not (src_ok and tgt_ok) and _demo_rate_limited(request, "guest_private_path"):
             return _guest_limited()
         exclude = [x for x in exclude if _guest_safe_name(x)]
         src_via = src_via if _guest_safe_name(src_via) else ""
@@ -3816,6 +3874,12 @@ def _display_name_for_email(email):
             return row["name"].strip()
     except Exception:
         logger.exception("tester name lookup failed")
+    try:
+        b = _builder_row(email.strip().lower())     # builders give their name at sign-up
+        if b and b.get("name"):
+            return b["name"].strip()
+    except Exception:
+        logger.exception("builder name lookup failed")
     local = email.split("@", 1)[0]
     parts = [p for p in re.split(r"[._\-+]+", re.sub(r"\d+", "", local)) if p]
     return " ".join(p.capitalize() for p in parts) or None
@@ -3957,7 +4021,7 @@ def _memory_snapshot():
 @app.post("/api/contacts/add-me")
 async def add_me(req: AddMeRequest, request: Request):
     try:
-        email = _request_user_email(request)
+        email = _request_user_email(request) or _builder_email(request)
         if not email:
             return JSONResponse(status_code=401, content={"success": False, "error": "authentication required"})
 
@@ -4390,9 +4454,15 @@ _demo_verified_mtime = None
 _DEMO_LIMITS = {"search": (240, 3600), "path": (20, 3600),   # per IP: (requests, window seconds)
                 # hooconnex guests on the main page (2026-12-30)
                 "guest_search": (600, 3600), "guest_path": (30, 3600), "guest_entity": (300, 3600),
-                "guest_evidence": (300, 3600), "guest_news": (60, 3600), "guest_human": (30, 3600)}
+                "guest_evidence": (300, 3600), "guest_news": (60, 3600), "guest_human": (30, 3600),
+                # a guest path from a private contact (2026-12-31): also counts as guest_path
+                "guest_private_path": (20, 3600), "builder_waitlist": (10, 3600),
+                # builder sign-up (2026-12-31): texts cost money (Twilio, $100 budget)
+                "builder_start": (5, 3600), "builder_verify": (20, 3600), "builder_sms": (3, 86400)}
 # all clients together, per kind
-_DEMO_GLOBAL_LIMITS = {"path": (600, 3600), "guest_path": (1500, 3600), "guest_news": (600, 3600)}
+_DEMO_GLOBAL_LIMITS = {"path": (600, 3600), "guest_path": (1500, 3600), "guest_news": (600, 3600),
+                       "guest_private_path": (400, 3600), "builder_start": (200, 3600),
+                       "builder_sms": (80, 86400)}
 _demo_hits = {}
 _demo_global_hits = collections.defaultdict(collections.deque)
 _demo_lock = threading.Lock()
@@ -4590,9 +4660,636 @@ async def human_check(request: Request, req: HumanCheck):
     return resp
 
 
+@app.get("/api/human/status")
+async def human_status(request: Request):
+    """Has this browser passed the bot check? (The page asks before a contact
+    check, so the Turnstile widget appears before any work starts.)"""
+    return {"ok": _human_ok(request)}
+
+
 def _guest_limited():
     return JSONResponse(status_code=429, content={
         "error": "Too many requests from your network for now. Try again in an hour, or sign in."})
+
+
+# --- Builders page (2026-12-31) ------------------------------------------------
+# Where "Not finding what you want?" leads: most visitors aren't public figures,
+# so the public records rarely hold their own circle. Two ways forward: check
+# their contacts anonymously (in the browser, on the main page) and start a path
+# from one, or join the builder waitlist (builder accounts with verified email +
+# phone are Builders step 1, not built yet).
+_BUILDERS_HTML = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Become a builder | hooconnex</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; background:#0d1117; color:#c9d1d9;
+         margin:0; line-height:1.55; }
+  main { max-width: 760px; margin: 0 auto; padding: 2.2rem 1.2rem 3rem; }
+  a { color:#58a6ff; }
+  .brand { font-weight:800; color:#58a6ff; text-decoration:none; font-size:1.1rem; }
+  h1 { color:#e6edf3; font-size:2rem; line-height:1.15; margin:1.2rem 0 0.6rem; letter-spacing:-0.02em; }
+  .lead { font-size:1.08rem; color:#8b949e; margin:0 0 1.6rem; }
+  .card { background:#161b22; border:1px solid #30363d; border-radius:10px; padding:1.3rem 1.4rem; margin:0 0 1.2rem; }
+  .card h2 { color:#e6edf3; margin:0 0 0.4rem; font-size:1.25rem; }
+  .tag { display:inline-block; font-size:0.75rem; font-weight:700; border-radius:20px; padding:2px 9px; margin-bottom:0.6rem; }
+  .tag.free { color:#3fb950; border:1px solid #3fb950; }
+  .tag.soon { color:#d29922; border:1px solid #d29922; }
+  .btn { display:inline-block; background:#1f6feb; color:#fff; border:none; border-radius:7px; padding:0.7rem 1.3rem;
+         font-size:1rem; font-weight:700; text-decoration:none; cursor:pointer; }
+  .btn:hover { background:#388bfd; }
+  ul { padding-left:1.2rem; margin:0.4rem 0 0.9rem; }
+  .pts td { padding:2px 14px 2px 0; }
+  .pts b { color:#f0b429; }
+  form { display:flex; gap:8px; flex-wrap:wrap; margin-top:0.6rem; }
+  input[type=email] { flex:1; min-width:220px; background:#0d1117; color:#e6edf3; border:1px solid #30363d; border-radius:7px;
+         padding:0.65rem 0.8rem; font-size:1rem; }
+  .hp { position:absolute; left:-9999px; }
+  #wl-msg { margin-top:0.6rem; font-size:0.95rem; }
+  .small { font-size:0.88rem; color:#8b949e; }
+  .step { display:none; }
+  .step.on { display:block; }
+  form.step.on { display:flex; flex-direction:column; align-items:flex-start; gap:10px; }
+  form.step input[type=text], form.step input[type=tel], form.step input[type=email] { width:100%; max-width:420px;
+         box-sizing:border-box; background:#0d1117; color:#e6edf3; border:1px solid #30363d; border-radius:7px;
+         padding:0.65rem 0.8rem; font-size:1rem; }
+  form.step p { margin:0; }
+  .agree { display:flex; gap:6px; align-items:center; }
+</style>__TS_SCRIPT__</head>
+<body><main>
+<a class="brand" href="/">hooconnex</a>
+<h1>Not finding the path you want?</h1>
+<p class="lead">hooconnex starts from public records: __NODES__ people and organizations, from board filings, campaign
+donations, schools, court records, film credits and the news. Most people&rsquo;s own circle isn&rsquo;t in public
+records yet, so the path from <em>you</em> is often missing. Here are two ways to fix that.</p>
+
+<div class="card">
+  <span class="tag free">Free, no account</span>
+  <h2>Start from your contacts, anonymously</h2>
+  <p>Check your phone contacts or LinkedIn connections against the network. The check runs in your browser: your list
+  is never uploaded and nothing is saved. Pick someone you know who&rsquo;s already in the network, and find the path from
+  them to the person you want to reach.</p>
+  <ul class="small">
+    <li>Up to __GUEST_CONTACTS__ contacts a day.</li>
+    <li>People who aren&rsquo;t public figures show as &ldquo;A private individual&rdquo; along the path.</li>
+  </ul>
+  <a class="btn" href="/?contacts=1">Check my contacts</a>
+</div>
+
+<div class="card">
+  <span class="tag soon" id="b-tag">Opening soon</span>
+  <h2>Become a builder</h2>
+  <p>Add the people you know and the links between you to the network, so paths through your world work for you and for
+  everyone else. Points and a leaderboard are coming soon, and links you add now will count:</p>
+  <table class="pts">
+    <tr><td><b>1 point</b></td><td>for each link you add</td></tr>
+    <tr><td><b>3 points</b></td><td>when your link makes someone&rsquo;s path shorter</td></tr>
+    <tr><td><b>10 points</b></td><td>for a link that joins two communities</td></tr>
+  </table>
+  <p class="small">Builders sign up with an email address and a phone number we check by text. No approval needed.
+  Your links are labelled self-reported, with your name, and you can hide any of them; so can the other person.
+  Visitors without an account see anyone who isn&rsquo;t a public figure, you included, as &ldquo;A private
+  individual&rdquo;.</p>
+  <div id="b-done" class="step">
+    <p>You&rsquo;re signed in as a builder<span id="b-name"></span>.</p>
+    <a class="btn" href="/?builder=1">Start adding people</a>
+  </div>
+  <form id="b-start" class="step" onsubmit="return bStart(event)">
+    <p><strong>Sign up in two minutes.</strong> We&rsquo;ll email you a code, then text you one.</p>
+    <input type="text" id="b-fullname" placeholder="Your first and last name" required maxlength="80" aria-label="Your name" autocomplete="name">
+    <input type="email" id="b-email" placeholder="you@example.com" required maxlength="254" aria-label="Your email" autocomplete="email">
+    <input type="text" id="b-website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+    <label class="small agree"><input type="checkbox" id="b-agree" required> I agree to the <a href="/terms" target="_blank">user agreement</a></label>
+    <div id="b-ts"></div>
+    <button class="btn" type="submit" id="b-start-btn">Email me a code</button>
+  </form>
+  <form id="b-ecode" class="step" onsubmit="return bEmailCode(event)">
+    <p>We emailed a 6-digit code to <strong id="b-email-shown"></strong>.</p>
+    <input type="text" id="b-ecode-in" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code" required maxlength="10" aria-label="Code from the email">
+    <button class="btn" type="submit">Check code</button>
+    <a href="#" class="small" onclick="return bShow('b-start')">Use a different email</a>
+  </form>
+  <form id="b-phone" class="step" onsubmit="return bPhone(event)">
+    <p><strong>Email checked.</strong> Now your mobile number (US or Canada). We text a code once; we don&rsquo;t show your
+    number to anyone or send marketing texts.</p>
+    <input type="tel" id="b-phone-in" autocomplete="tel" placeholder="(555) 555-0123" required maxlength="30" aria-label="Mobile number">
+    <button class="btn" type="submit" id="b-phone-btn">Text me a code</button>
+  </form>
+  <form id="b-pcode" class="step" onsubmit="return bPhoneCode(event)">
+    <p id="b-pcode-msg"></p>
+    <input type="text" id="b-pcode-in" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from the text" required maxlength="10" aria-label="Code from the text">
+    <button class="btn" type="submit">Check code</button>
+    <a href="#" class="small" onclick="return bShow('b-phone')">Use a different number</a>
+  </form>
+  <div id="b-wait" class="step">
+    <p>Builder accounts open soon. Join the list and we&rsquo;ll email you when they&rsquo;re ready.</p>
+    <form id="wl-form" onsubmit="return wlSubmit(event)">
+      <input type="email" id="wl-email" placeholder="you@example.com" required maxlength="254" aria-label="Your email">
+      <input type="text" id="wl-website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+      <button class="btn" type="submit" id="wl-btn">Join the builder list</button>
+    </form>
+  </div>
+  <div id="wl-msg" role="status"></div>
+</div>
+
+<p class="small"><a href="/">&larr; Back to search</a> &middot; <a href="/terms">Terms</a></p>
+</main>
+<script>
+const TS_KEY = __TS_KEY__;
+let bEmail = '', bPhoneNum = '', tsWidget = null;
+const qs = new URLSearchParams(location.search);
+const bSrc = (qs.get('ref') || qs.get('from') || 'builders').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80);
+function bMsg(text, ok) { const m = document.getElementById('wl-msg'); m.style.color = ok ? '#3fb950' : '#f85149'; m.textContent = text || ''; }
+function bShow(id) {
+  document.querySelectorAll('.step').forEach(el => el.classList.toggle('on', el.id === id));
+  bMsg('');
+  if (id === 'b-start' && TS_KEY && window.turnstile && tsWidget === null)
+    tsWidget = turnstile.render('#b-ts', { sitekey: TS_KEY, theme: 'dark' });
+  const f = document.querySelector('#' + id + ' input:not(.hp)');
+  if (f && id !== 'b-start') f.focus();
+  return false;
+}
+async function bPost(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  return { ok: r.ok, d };
+}
+async function bStart(e) {
+  e.preventDefault();
+  const btn = document.getElementById('b-start-btn'); btn.disabled = true;
+  bEmail = document.getElementById('b-email').value.trim();
+  const token = (TS_KEY && window.turnstile && tsWidget !== null) ? turnstile.getResponse(tsWidget) : null;
+  if (TS_KEY && !token) { bMsg('Please finish the quick check above first.'); btn.disabled = false; return false; }
+  try {
+    const { ok, d } = await bPost('/builders/start', { name: document.getElementById('b-fullname').value,
+      email: bEmail, agree: document.getElementById('b-agree').checked, turnstile_token: token,
+      source: bSrc, website: document.getElementById('b-website').value });
+    if (ok) { document.getElementById('b-email-shown').textContent = bEmail; bShow('b-ecode'); bMsg(d.message, true); }
+    else if (d.waitlist) bShow('b-wait');
+    else { bMsg(d.error); if (window.turnstile && tsWidget !== null) turnstile.reset(tsWidget); }
+  } catch (err) { bMsg('Could not reach the server. Please try again.'); }
+  btn.disabled = false;
+  return false;
+}
+async function bEmailCode(e) {
+  e.preventDefault();
+  const { ok, d } = await bPost('/builders/verify-email', { email: bEmail, code: document.getElementById('b-ecode-in').value });
+  if (!ok) { bMsg(d.error); return false; }
+  if (d.phone_verified) { location.href = '/?builder=1'; return false; }
+  bShow('b-phone');
+  return false;
+}
+async function bPhone(e) {
+  e.preventDefault();
+  const btn = document.getElementById('b-phone-btn'); btn.disabled = true;
+  bPhoneNum = document.getElementById('b-phone-in').value;
+  const { ok, d } = await bPost('/builders/phone/start', { phone: bPhoneNum });
+  btn.disabled = false;
+  if (!ok) { bMsg(d.error); return false; }
+  document.getElementById('b-pcode-msg').textContent = d.message;
+  bShow('b-pcode');
+  return false;
+}
+async function bPhoneCode(e) {
+  e.preventDefault();
+  const { ok, d } = await bPost('/builders/phone/check', { phone: bPhoneNum, code: document.getElementById('b-pcode-in').value });
+  if (!ok) { bMsg(d.error); return false; }
+  bMsg(d.message, true);
+  location.href = '/?builder=1';
+  return false;
+}
+(async function bInit() {
+  let me = { enabled: false, stage: 'none' };
+  try { me = await (await fetch('/builders/me')).json(); } catch (err) {}
+  if (!me.enabled) { bShow('b-wait'); return; }
+  const tag = document.getElementById('b-tag');
+  tag.textContent = 'Free, no approval'; tag.className = 'tag free';
+  if (me.stage === 'done') { document.getElementById('b-name').textContent = me.name ? ' (' + me.name + ')' : ''; bShow('b-done'); }
+  else if (me.stage === 'phone') bShow('b-phone');
+  else if (TS_KEY && !window.turnstile) window.addEventListener('load', () => bShow('b-start'), { once: true });
+  else bShow('b-start');
+})();
+async function wlSubmit(e) {
+  e.preventDefault();
+  const btn = document.getElementById('wl-btn'), msg = document.getElementById('wl-msg');
+  btn.disabled = true;
+  const src = new URLSearchParams(location.search).get('ref') || new URLSearchParams(location.search).get('from') || 'builders';
+  try {
+    const r = await fetch('/builders/waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: document.getElementById('wl-email').value, source: src,
+                             website: document.getElementById('wl-website').value }) });
+    const d = await r.json().catch(() => ({}));
+    msg.style.color = r.ok ? '#3fb950' : '#f85149';
+    msg.textContent = d.message || d.error || 'Something went wrong. Please try again.';
+    if (r.ok) document.getElementById('wl-form').style.display = 'none';
+  } catch (err) {
+    msg.style.color = '#f85149'; msg.textContent = 'Could not reach the server. Please try again.';
+  }
+  btn.disabled = false;
+  return false;
+}
+</script>
+</body></html>"""
+
+
+@app.get("/builders", response_class=HTMLResponse)
+async def builders_page(request: Request):
+    site_key = os.environ.get("TURNSTILE_SITE_KEY") or ""
+    ts_script = ('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>'
+                 if site_key else "")
+    page = (_BUILDERS_HTML.replace("__NODES__", _graph_size_words()[1])
+            .replace("__GUEST_CONTACTS__", str(GUEST_PSI_DAILY_CONTACTS))
+            .replace("__TS_SCRIPT__", ts_script).replace("__TS_KEY__", json.dumps(site_key)))
+    return HTMLResponse(_with_web_analytics(page, request), headers={"Cache-Control": "no-cache"})
+
+
+class BuilderWaitlist(BaseModel):
+    email: str = Field(..., max_length=254)
+    source: Optional[str] = Field(None, max_length=80)
+    website: Optional[str] = None                         # honeypot
+
+
+_BUILDER_WL_OK = {"success": True, "message": "You're on the builder list. We'll email you when builder accounts open."}
+
+
+@app.post("/builders/waitlist")
+async def builders_waitlist(req: BuilderWaitlist, request: Request):
+    """Builder waitlist: service_items rows of item_type 'builder_waitlist'.
+    Nothing is emailed to the address now, so the form can't send mail to
+    someone else; honeypot + per-IP limit keep junk down."""
+    if req.website:
+        return _BUILDER_WL_OK
+    if _demo_rate_limited(request, "builder_waitlist"):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many requests. Please try again later."})
+    email = req.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        return JSONResponse(status_code=400, content={"success": False, "error": "Please enter a valid email address."})
+    source = re.sub(r"[^A-Za-z0-9_.-]", "", (req.source or ""))[:80] or "-"
+    site = "hooconnex.com" if _is_hooconnex(request) else "sixdegrees.net"
+    loop = asyncio.get_running_loop()
+    try:
+        new = await loop.run_in_executor(None, _store_updates_signup, email, source, site, "builder_waitlist")
+    except Exception:
+        logger.exception("builder waitlist insert failed")
+        return JSONResponse(status_code=500, content={"success": False, "error": "Something went wrong. Please try again later."})
+    logger.info("BUILDER waitlist source=%s new=%s", source, new)
+    if new:
+        total = await loop.run_in_executor(None, _updates_signup_count, "builder_waitlist")
+        await loop.run_in_executor(None, _notify_telegram,
+                                   f"New builder waitlist signup on {site}: {email} (from {source})"
+                                   + (f"\n{total} on the builder list so far." if total is not None else ""))
+    return _BUILDER_WL_OK
+
+
+# --- Builder accounts (2026-12-31, Builders step 1) -----------------------------
+# Sign up on /builders with a name and email (6-digit code by email), then a
+# phone number (code by text, Twilio Verify), then add links right away. No
+# approval. A builder is NOT a member: they browse as a guest (private people
+# stay anonymous) and may only use the link-adding endpoints in _BUILDER_PATHS.
+# Their session is our own signed cookie, not a Cloudflare Access login, so
+# builders don't use Access seats. Off until BUILDER_SESSION_SECRET and the
+# three TWILIO_* settings are set; /builders then shows the waitlist instead.
+_BUILDER_COOKIE = "hc_builder"
+_BUILDER_TTL = 30 * 24 * 3600
+_BUILDER_CODE_TTL = 15 * 60
+_BUILDER_PATHS = ("/api/builder/links", "/api/agreement/accept", "/api/contacts/add-me")
+_builder_db_ready = False
+_builder_ok_cache = {}                 # email -> time phone verification was last confirmed
+_builder_sms_hits = collections.defaultdict(collections.deque)   # phone hash -> send times
+_builder_lock = threading.Lock()
+
+
+def _twilio_conf():
+    sid, tok, svc = (os.environ.get(k) for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_VERIFY_SID"))
+    return (sid, tok, svc) if sid and tok and svc else None
+
+
+def _builder_secret() -> str:
+    # DO has it as TWILIO_SESSION_SECRET (set 2027-01-01); either name works
+    return os.environ.get("BUILDER_SESSION_SECRET") or os.environ.get("TWILIO_SESSION_SECRET") or ""
+
+
+def _builders_enabled() -> bool:
+    return bool(_builder_secret() and _twilio_conf())
+
+
+def _builder_key(purpose: str) -> bytes:
+    secret = _builder_secret()
+    return hashlib.sha256(f"hooconnex-builder|{purpose}|".encode() + secret.encode()).digest()
+
+
+def _builder_mac(purpose: str, msg: str, n: int = 40) -> str:
+    import hmac
+    return hmac.new(_builder_key(purpose), msg.encode(), hashlib.sha256).hexdigest()[:n]
+
+
+def _builder_db():
+    global _builder_db_ready
+    p = _test_department_db_path()
+    if not _builder_db_ready:
+        conn = db.connect(p)
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS builders (email TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                         "phone_hash TEXT UNIQUE, phone_last4 TEXT, email_verified_at TEXT, phone_verified_at TEXT, "
+                         "created_at TEXT, ip TEXT)")
+            conn.execute("CREATE TABLE IF NOT EXISTS builder_codes (email TEXT NOT NULL, code_hash TEXT NOT NULL, "
+                         "expires_at DOUBLE PRECISION NOT NULL, sent_at DOUBLE PRECISION NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)")
+            conn.commit()
+        finally:
+            conn.close()
+        _builder_db_ready = True
+    return p
+
+
+def _builder_row(email: str):
+    conn = db.connect(_builder_db())
+    try:
+        r = conn.execute("SELECT * FROM builders WHERE email = ?", (email,)).fetchone()
+        return dict(r) if r else None
+    finally:
+        conn.close()
+
+
+def _builder_session_email(request: Optional[Request]) -> Optional[str]:
+    """The email in a valid builder cookie (email checked; phone maybe not)."""
+    import hmac
+    if request is None or not _is_hooconnex(request) or not _builder_secret():
+        return None
+    try:
+        e64, exp_s, sig = (request.cookies.get(_BUILDER_COOKIE) or "").split(".")
+        email = base64.urlsafe_b64decode(e64 + "=" * (-len(e64) % 4)).decode()
+        exp = int(exp_s)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if exp < time.time() or not hmac.compare_digest(sig, _builder_mac("session", f"{email}|{exp}")):
+        return None
+    return email
+
+
+def _builder_email(request: Optional[Request]) -> Optional[str]:
+    """A signed-in builder whose phone is checked too (may add links)."""
+    email = _builder_session_email(request)
+    if not email:
+        return None
+    if time.time() - _builder_ok_cache.get(email, 0) < 300:
+        return email
+    try:
+        row = _builder_row(email)
+    except Exception:
+        logger.exception("builder lookup failed")
+        return None
+    if row and row.get("phone_verified_at"):
+        _builder_ok_cache[email] = time.time()
+        return email
+    return None
+
+
+def _builder_path(path: str) -> bool:
+    return path.startswith(_BUILDER_PATHS)
+
+
+def _set_builder_cookie(resp, email: str):
+    exp = int(time.time()) + _BUILDER_TTL
+    e64 = base64.urlsafe_b64encode(email.encode()).decode().rstrip("=")
+    resp.set_cookie(_BUILDER_COOKIE, f"{e64}.{exp}.{_builder_mac('session', f'{email}|{exp}')}",
+                    max_age=_BUILDER_TTL, httponly=True, secure=True, samesite="lax")
+
+
+def _normalize_us_phone(raw: str) -> Optional[str]:
+    """+1XXXXXXXXXX for a valid US/Canada number, else None (SMS is US/Canada only)."""
+    digits = re.sub(r"\D", "", raw or "")
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if not re.fullmatch(r"[2-9]\d{2}[2-9]\d{6}", digits):
+        return None
+    return "+1" + digits
+
+
+def _twilio_verify(action: str, phone: str, code: Optional[str] = None) -> tuple:
+    """(ok, detail). action 'send' texts a code; 'check' tests one."""
+    import requests
+    sid, tok, svc = _twilio_conf()
+    base = f"https://verify.twilio.com/v2/Services/{svc}"
+    try:
+        if action == "send":
+            r = requests.post(base + "/Verifications", data={"To": phone, "Channel": "sms"}, auth=(sid, tok), timeout=15)
+            return r.status_code in (200, 201), str(r.status_code)
+        r = requests.post(base + "/VerificationCheck", data={"To": phone, "Code": code}, auth=(sid, tok), timeout=15)
+        return r.status_code == 200 and (r.json() or {}).get("status") == "approved", str(r.status_code)
+    except Exception as e:
+        logger.exception("Twilio Verify %s failed", action)
+        return False, type(e).__name__
+
+
+class BuilderStart(BaseModel):
+    name: str = Field(..., max_length=80)
+    email: str = Field(..., max_length=254)
+    agree: bool = False                                # the user agreement (/terms)
+    source: Optional[str] = Field(None, max_length=80)
+    turnstile_token: Optional[str] = Field(None, max_length=4096)
+    website: Optional[str] = None                      # honeypot
+
+
+class BuilderCode(BaseModel):
+    email: str = Field(..., max_length=254)
+    code: str = Field(..., max_length=10)
+
+
+class BuilderPhone(BaseModel):
+    phone: str = Field(..., max_length=30)
+    code: Optional[str] = Field(None, max_length=10)
+
+
+def _builder_off():
+    return JSONResponse(status_code=503, content={"success": False, "waitlist": True,
+                                                  "error": "Builder sign-up isn't open yet. Join the list instead."})
+
+
+@app.get("/builders/me")
+async def builders_me(request: Request):
+    email = _builder_session_email(request)
+    row = _builder_row(email) if email else None
+    stage = "done" if row and row.get("phone_verified_at") else ("phone" if row else "none")
+    return {"enabled": _builders_enabled(), "stage": stage, "name": (row or {}).get("name"),
+            "phone_last4": (row or {}).get("phone_last4")}
+
+
+@app.post("/builders/start")
+async def builders_start(req: BuilderStart, request: Request):
+    """Step 1: name + email. Emails a 6-digit code."""
+    if not _builders_enabled():
+        return _builder_off()
+    sent = {"success": True, "message": "We emailed you a 6-digit code. It works for 15 minutes."}
+    if req.website:
+        return sent
+    if _demo_rate_limited(request, "builder_start"):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many sign-ups from your network. Try again later."})
+    email = req.email.strip().lower()
+    name = re.sub(r"\s+", " ", req.name).strip()
+    if not _EMAIL_RE.match(email):
+        return JSONResponse(status_code=400, content={"success": False, "error": "Please enter a valid email address."})
+    if len(name) < 3 or len(name.split()) < 2 or not re.fullmatch(r"[^\W\d_][^\d<>@]*", name):
+        return JSONResponse(status_code=400, content={"success": False, "error": "Please enter your first and last name."})
+    if not req.agree:
+        return JSONResponse(status_code=400, content={"success": False, "error": "Please agree to the user agreement."})
+    ip = _demo_client_ip(request)
+    loop = asyncio.get_running_loop()
+    if not await loop.run_in_executor(None, _turnstile_ok, req.turnstile_token, ip):
+        return JSONResponse(status_code=400, content={"success": False, "error": "The bot check failed. Please try again."})
+    now = time.time()
+    conn = db.connect(_builder_db())
+    try:
+        recent = [r["sent_at"] for r in conn.execute("SELECT sent_at FROM builder_codes WHERE email = ? AND sent_at > ?",
+                                                     (email, now - 86400)).fetchall()]
+        if recent and max(recent) > now - 60:
+            return JSONResponse(status_code=429, content={"success": False, "error": "We just sent a code. Wait a minute before asking for another."})
+        if len(recent) >= 5:
+            return JSONResponse(status_code=429, content={"success": False, "error": "Too many codes for this email today. Try again tomorrow."})
+        code = f"{secrets.randbelow(10 ** 6):06d}"
+        conn.execute("DELETE FROM builder_codes WHERE email = ? AND sent_at <= ?", (email, now - 86400))
+        conn.execute("INSERT INTO builder_codes (email, code_hash, expires_at, sent_at) VALUES (?, ?, ?, ?)",
+                     (email, _builder_mac("code", f"{email}|{code}"), now + _BUILDER_CODE_TTL, now))
+        row = conn.execute("SELECT phone_verified_at FROM builders WHERE email = ?", (email,)).fetchone()
+        if not row:
+            conn.execute("INSERT INTO builders (email, name, created_at, ip) VALUES (?, ?, ?, ?)",
+                         (email, name, datetime.now(timezone.utc).isoformat(), ip))
+        elif not row["phone_verified_at"]:
+            conn.execute("UPDATE builders SET name = ? WHERE email = ?", (name, email))
+        conn.commit()
+    finally:
+        conn.close()
+    subject = f"Your hooconnex builder code: {code}"
+    text = (f"Your hooconnex builder code is {code}. It works for 15 minutes.\n\n"
+            "If you didn't ask for this, you can ignore this email.")
+    html_body = (f"<p>Your hooconnex builder code is <strong style=\"font-size:1.3em\">{code}</strong>. "
+                 "It works for 15 minutes.</p><p>If you didn't ask for this, you can ignore this email.</p>")
+    try:
+        result = await loop.run_in_executor(None, send_email, email, subject, html_body, text)
+    except Exception:
+        logger.exception("builder code email failed")
+        result = None
+    if not (result or {}).get("success"):
+        return JSONResponse(status_code=502, content={"success": False, "error": "We couldn't send the email. Please try again."})
+    logger.info("BUILDER code sent")
+    return sent
+
+
+@app.post("/builders/verify-email")
+async def builders_verify_email(req: BuilderCode, request: Request):
+    """Step 2: the emailed code. Sets the builder cookie."""
+    if not _builders_enabled():
+        return _builder_off()
+    if _demo_rate_limited(request, "builder_verify"):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many tries. Try again later."})
+    import hmac
+    email, code = req.email.strip().lower(), re.sub(r"\D", "", req.code)
+    now = time.time()
+    conn = db.connect(_builder_db())
+    try:
+        row = conn.execute("SELECT sent_at, code_hash, attempts FROM builder_codes WHERE email = ? AND expires_at > ? "
+                           "ORDER BY sent_at DESC LIMIT 1", (email, now)).fetchone()
+        if not row or row["attempts"] >= 5:
+            return JSONResponse(status_code=400, content={"success": False, "error": "That code has expired. Ask for a new one."})
+        if not hmac.compare_digest(row["code_hash"], _builder_mac("code", f"{email}|{code}")):
+            conn.execute("UPDATE builder_codes SET attempts = attempts + 1 WHERE email = ? AND sent_at = ?",
+                         (email, row["sent_at"]))
+            conn.commit()
+            return JSONResponse(status_code=400, content={"success": False, "error": "That code isn't right. Check the email and try again."})
+        conn.execute("DELETE FROM builder_codes WHERE email = ?", (email,))
+        conn.execute("UPDATE builders SET email_verified_at = COALESCE(email_verified_at, ?) WHERE email = ?",
+                     (datetime.now(timezone.utc).isoformat(), email))
+        b = conn.execute("SELECT phone_verified_at FROM builders WHERE email = ?", (email,)).fetchone()
+        conn.commit()
+    finally:
+        conn.close()
+    resp = JSONResponse({"success": True, "phone_verified": bool(b and b["phone_verified_at"])})
+    _set_builder_cookie(resp, email)
+    return resp
+
+
+def _builder_sms_allowed(phone_hash: str) -> bool:
+    now = time.time()
+    with _builder_lock:
+        q = _builder_sms_hits[phone_hash]
+        while q and q[0] < now - 86400:
+            q.popleft()
+        if (q and q[-1] > now - 60) or len(q) >= 5:
+            return False
+        q.append(now)
+        return True
+
+
+@app.post("/builders/phone/start")
+async def builders_phone_start(req: BuilderPhone, request: Request):
+    """Step 3: text a code to a US/Canada number."""
+    if not _builders_enabled():
+        return _builder_off()
+    email = _builder_session_email(request)
+    if not email:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Start again with your email."})
+    phone = _normalize_us_phone(req.phone)
+    if not phone:
+        return JSONResponse(status_code=400, content={"success": False, "error": "Enter a US or Canada mobile number."})
+    ph = _builder_mac("phone", phone, 64)
+    conn = db.connect(_builder_db())
+    try:
+        other = conn.execute("SELECT email FROM builders WHERE phone_hash = ? AND email != ?", (ph, email)).fetchone()
+    finally:
+        conn.close()
+    if other:
+        return JSONResponse(status_code=409, content={"success": False, "error": "That number is already used by another builder."})
+    if _demo_rate_limited(request, "builder_sms") or not _builder_sms_allowed(ph):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many texts for now. Wait a minute, or try again tomorrow."})
+    ok, detail = await asyncio.get_running_loop().run_in_executor(None, _twilio_verify, "send", phone)
+    if not ok:
+        logger.warning("BUILDER sms send failed: %s", detail)
+        return JSONResponse(status_code=502, content={"success": False, "error": "We couldn't text that number. Check it and try again."})
+    return {"success": True, "message": f"We texted a code to the number ending {phone[-4:]}."}
+
+
+@app.post("/builders/phone/check")
+async def builders_phone_check(req: BuilderPhone, request: Request):
+    """Step 4: the texted code. After this the builder can add links."""
+    if not _builders_enabled():
+        return _builder_off()
+    email = _builder_session_email(request)
+    if not email:
+        return JSONResponse(status_code=401, content={"success": False, "error": "Start again with your email."})
+    if _demo_rate_limited(request, "builder_verify"):
+        return JSONResponse(status_code=429, content={"success": False, "error": "Too many tries. Try again later."})
+    phone = _normalize_us_phone(req.phone)
+    code = re.sub(r"\D", "", req.code or "")
+    if not phone or not 4 <= len(code) <= 10:
+        return JSONResponse(status_code=400, content={"success": False, "error": "Enter the code from the text."})
+    loop = asyncio.get_running_loop()
+    ok, detail = await loop.run_in_executor(None, _twilio_verify, "check", phone, code)
+    if not ok:
+        return JSONResponse(status_code=400, content={"success": False, "error": "That code isn't right, or it has expired."})
+    conn = db.connect(_builder_db())
+    try:
+        try:
+            conn.execute("UPDATE builders SET phone_hash = ?, phone_last4 = ?, phone_verified_at = ? WHERE email = ?",
+                         (_builder_mac("phone", phone, 64), phone[-4:], datetime.now(timezone.utc).isoformat(), email))
+            conn.commit()
+        except Exception:
+            logger.exception("builder phone save failed")
+            return JSONResponse(status_code=409, content={"success": False, "error": "That number is already used by another builder."})
+        row = conn.execute("SELECT name FROM builders WHERE email = ?", (email,)).fetchone()
+    finally:
+        conn.close()
+    _builder_ok_cache[email] = time.time()
+    try:
+        _ml.accept_agreement(_ml_db(), email)   # ticked on the sign-up form
+    except Exception:
+        logger.exception("builder agreement record failed")
+    await loop.run_in_executor(None, _notify_telegram, f"New hooconnex builder: {row['name'] if row else '?'} ({email})")
+    return {"success": True, "message": "You're a builder. Start adding the people you know."}
+
+
+@app.post("/builders/signout")
+async def builders_signout():
+    resp = JSONResponse({"success": True})
+    resp.delete_cookie(_BUILDER_COOKIE)
+    return resp
 
 
 @app.get("/signin")
@@ -6111,6 +6808,8 @@ def _is_verified_public(name):
 def _ml_guard(request, need_agreement=True):
     """(email, None) if allowed, else (None, error response)."""
     email = _request_user_email(request)
+    if not email and _builder_path(request.url.path):
+        email = _builder_email(request)      # builders may add and manage their own links
     if not email:
         return None, JSONResponse(status_code=401, content={"success": False, "error": "authentication required"})
     if not _private_links_enabled(email):
@@ -8167,28 +8866,30 @@ class UpdatesSignup(BaseModel):
 _UPDATES_OK = {"success": True, "message": "Thanks! We'll keep you posted. No spam, and you can ask us to stop any time."}
 
 
-def _store_updates_signup(email: str, source: str, site: str) -> bool:
+def _store_updates_signup(email: str, source: str, site: str, item_type: str = "updates_signup") -> bool:
     """Insert unless this email already signed up; True if it's new."""
+    label = "Builder waitlist" if item_type == "builder_waitlist" else "Keep me posted"
     conn = db.connect(_test_department_db_path())
     try:
         c = conn.cursor()
-        if c.execute("SELECT 1 FROM service_items WHERE item_type = 'updates_signup' AND submitter_email = ?",
-                     (email,)).fetchone():
+        if c.execute("SELECT 1 FROM service_items WHERE item_type = ? AND submitter_email = ?",
+                     (item_type, email)).fetchone():
             return False
         c.execute("INSERT INTO service_items (item_type, status, priority, subject, body, submitter_email, metadata) "
-                  "VALUES ('updates_signup', 'subscribed', 'low', ?, '', ?, ?)",
-                  (f"Keep me posted: {email}", email, json.dumps({"source": source, "site": site})))
+                  "VALUES (?, 'subscribed', 'low', ?, '', ?, ?)",
+                  (item_type, f"{label}: {email}", email, json.dumps({"source": source, "site": site})))
         conn.commit()
         return True
     finally:
         conn.close()
 
 
-def _updates_signup_count() -> Optional[int]:
+def _updates_signup_count(item_type: str = "updates_signup") -> Optional[int]:
     try:
         conn = db.connect(_test_department_db_path())
         try:
-            row = conn.cursor().execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = 'updates_signup'").fetchone()
+            row = conn.cursor().execute("SELECT COUNT(*) AS n FROM service_items WHERE item_type = ?",
+                                        (item_type,)).fetchone()
             return row["n"] if row else 0
         finally:
             conn.close()
@@ -8891,17 +9592,42 @@ def _hooconnex_guest_page(request: Request):
     the bot check, and window.HC_GUEST for the page script."""
     page = _hooconnex_page()
     site_key = os.environ.get("TURNSTILE_SITE_KEY") or ""
-    head = ("<style>#suggest-btn, #qa-ask-box, #psi-section, #mylinks-section { display: none !important; }\n"
+    builder = _builder_email(request)
+    builder_name = None
+    if builder:
+        try:
+            builder_name = (_builder_row(builder) or {}).get("name")
+        except Exception:
+            logger.exception("builder name for page failed")
+    # Builders (2026-12-31) also get My links; guests get the anonymous contact
+    # check (#psi-section) without the members' "visible to other members" option.
+    # builders see only their own links in My links: the other tools are members'
+    hidden = "#suggest-btn, #qa-ask-box" + (", #mylinks-main .ml-card:not(#ml-card-links)" if builder
+                                            else ", #mylinks-section, #import-visible-row")
+    head = (f"<style>{hidden} {{ display: none !important; }}\n"
             "#guest-bar { background:#161b22; border:1px solid #1f6feb; border-radius:8px; padding:0.7rem 1rem;"
             " margin:0 0 1rem; font-size:0.9rem; color:#c9d1d9; }\n#guest-bar a { color:#58a6ff; }\n"
+            ".build-cta { margin-top:10px; font-size:0.9rem; color:#c9d1d9; }\n.build-cta a { color:#58a6ff; }\n"
             "#human-check { margin: 1rem 0; }</style>\n"
-            f"<script>window.HC_GUEST = true; window.HC_TS_KEY = {json.dumps(site_key)};</script>\n")
+            f"<script>window.HC_GUEST = true; window.HC_TS_KEY = {json.dumps(site_key)};"
+            + (f" window.HC_BUILDER = true; window.HC_BUILDER_NAME = {json.dumps(builder_name or '')};" if builder else "")
+            + "</script>\n")
     if site_key:
         head += '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>\n'
-    bar = ('<div id="guest-bar">You&rsquo;re searching as a guest: public figures and organizations are shown by '
-           'name, and other people appear as &ldquo;A private individual&rdquo;. '
-           '<a href="/signin">Sign in</a> to use your own contacts.</div>\n'
-           '  <div id="crawlie-ticker">')
+    if builder:
+        bar = ('<div id="guest-bar">You&rsquo;re signed in as a builder'
+               + (f" ({html.escape(builder_name)})" if builder_name else "")
+               + '. <a href="#psi-section" onclick="hcGoContacts(); return false;">Check your contacts</a> and press '
+               '&ldquo;+ Add me&rdquo; for people you know. Public figures and organizations show by name; other people '
+               'appear as &ldquo;A private individual&rdquo;. <a href="#" onclick="hcBuilderSignOut(); return false;">Sign out</a></div>\n'
+               '  <div id="crawlie-ticker">')
+    else:
+        bar = ('<div id="guest-bar">You&rsquo;re searching as a guest: public figures and organizations are shown by '
+               'name, and other people appear as &ldquo;A private individual&rdquo;. '
+               'Not finding your people? <a href="/builders">Become a builder</a>, or '
+               '<a href="#psi-section" onclick="hcGoContacts(); return false;">start from your contacts</a>. '
+               'Members: <a href="/signin">Sign in</a>.</div>\n'
+               '  <div id="crawlie-ticker">')
     page = page.replace("</head>", head + "</head>", 1).replace('<div id="crawlie-ticker">', bar, 1)
     return _with_web_analytics(page, request)
 
@@ -9196,6 +9922,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
   <div id="results" class="results"></div>
   
   <div class="psi-section" id="psi-section" style="display:none;">
+    <div id="psi-guest-intro" style="display:none; text-align:left; margin-bottom:10px;">
+      <h3 style="margin:0 0 4px;">Start from someone you know <a href="/builders" id="psi-builder-link" style="font-size:0.8rem;font-weight:400;color:#58a6ff;margin-left:6px;">or become a builder</a></h3>
+      <div class="psi-note">Check your phone contacts or LinkedIn connections against the network. The check runs in your
+      browser: your list is never uploaded and nothing is saved. Then pick a match to start your path from.</div>
+    </div>
     <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
       <button id="psi-btn">🔒 Check My Contacts</button>
       <button id="linkedin-btn" onclick="document.getElementById('linkedin-instructions').style.display='block'">💼 Check My LinkedIn Connections</button>
@@ -9203,7 +9934,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     <span id="psi-loading" style="display:none;"></span>
     <span id="psi-result" style="display:none;"></span>
     <p class="psi-note" id="psi-note">Your contacts are hashed in your browser and never sent in plaintext.</p>
-    <label class="psi-note" style="display:block;"><input type="checkbox" id="import-visible" checked>
+    <label class="psi-note" id="import-visible-row" style="display:block;"><input type="checkbox" id="import-visible" checked>
       Make the links I add from this list visible to other members (labelled self-reported; you or they can hide any of them)</label>
     <div id="linkedin-instructions" style="display:none;" class="psi-note">
       LinkedIn doesn't let apps read your connections directly, so this needs one export step on their side first (your connections are still hashed in your browser and never sent in plaintext):
@@ -9257,7 +9988,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <button class="add-me-btn" id="mylinks-toggle" onclick="myLinksToggle()">Show</button></div>
         <div id="mylinks-body" style="display:none;">
           <div id="mylinks-list" style="max-height:320px;overflow:auto;margin-top:4px;"></div>
-          <div class="psi-note" style="margin-top:6px;"><a href="/api/my/links/export">Download my links (CSV)</a></div>
+          <div class="psi-note" style="margin-top:6px;"><a href="/api/my/links/export" id="mylinks-export">Download my links (CSV)</a></div>
         </div>
       </div>
       <div class="ml-card" data-paid>
@@ -9547,6 +10278,7 @@ function sortForScanning(items, typed) {
   input.addEventListener('input', function() {
     const val = this.value.trim();
     state[prefix].selected = null;
+    state[prefix].fromContacts = false;
     updateSelected(prefix);
     updateButton();
     clearTimeout(searchTimeout);
@@ -9607,7 +10339,13 @@ function sortForScanning(items, typed) {
     const val = document.getElementById(prefix + '-input').value.trim();
     if (!items || items.length === 0) {
       if (val.length >= 2) {
-        dd.innerHTML = '<div class="dropdown-item" style="color:#8b949e;cursor:default;">No match found</div>';
+        dd.innerHTML = '<div class="dropdown-item" style="color:#8b949e;cursor:default;">No match found</div>'
+          + (window.HC_GUEST
+             ? '<div class="dropdown-item" style="color:#8b949e;cursor:default;font-size:0.85rem;">Without an account, only public '
+               + 'figures and organizations are searchable. Not finding who you want? '
+               + '<a href="/builders" onmousedown="location.href=\'/builders\'" style="color:#58a6ff;">Become a builder</a> or '
+               + '<a href="#psi-section" onmousedown="hcGoContacts()" style="color:#58a6ff;">start from your contacts</a>.</div>'
+             : '');
         dd.classList.add('show');
       } else {
         dd.classList.remove('show');
@@ -9740,7 +10478,7 @@ async function findPath() {
     if (data.error === 'graph_unavailable') {
       html = '<div class="error-msg">Path search is temporarily unavailable. Please try again later.</div>';
     } else if (data.error) {
-      html = '<div class="error-msg">' + escHtml(data.error) + '</div>';
+      html = '<div class="error-msg">' + escHtml(data.error) + '</div>' + (data.build_cta ? HC_BUILD_CTA : '');
     } else if (!data.paths || data.paths.length === 0) {
       html = '<div class="no-path">No ' + (incDec ? '' : 'living ') + 'path found between <strong>' + escHtml(state.src.selected) + '</strong> and <strong>' + escHtml(state.tgt.selected) + '</strong>';
       ['src', 'tgt'].forEach(pf => {
@@ -9751,7 +10489,7 @@ async function findPath() {
         html += '<div style="margin-top:8px;font-size:0.85rem;">' + data.deceased_excluded + ' deceased ' + (data.deceased_excluded===1?'person was':'people were') + ' excluded as possible go-betweens. <a href="#" onclick="document.getElementById(\'include-deceased\').checked=true; findPath(); return false;" style="color:#58a6ff;">Include deceased intermediaries</a> to see historical connections.</div>';
       }
       if (state.exclude.length) html += '<div style="margin-top:8px;font-size:0.85rem;">' + excludedNote() + '</div>';
-      html += '</div>';
+      html += HC_BUILD_CTA + '</div>';
       document.getElementById('results').innerHTML = html;
       // No connection anywhere in the scored graph -- last-resort check
       // against live news coverage (see /api/path/fallback). A cached
@@ -9819,6 +10557,14 @@ async function findPath() {
             }
           }
           let nodeHtml = escHtml(step.label);
+          // a guest's own end point (e.g. a contact they matched) comes back
+          // anonymous; show the name they picked, which only they can see
+          const ownEnd = window.HC_GUEST && step.private && (i === 0 || i === p.path.length - 1);
+          if (ownEnd) {
+            const mine = i === 0 ? state.src.selected : state.tgt.selected;
+            if (mine) nodeHtml = escHtml(mine) + ((i === 0 && state.src.fromContacts)
+              ? ' <small style="color:#8b949e">(your contact)</small>' : '');
+          }
           if (step.sci) {
             nodeHtml += ' <span title="Social Capital Index: ' + step.sci + ' (percentile rank)" style="font-size:0.72rem; color:#58a6ff; background:#1f6feb22; border:1px solid #1f6feb44; border-radius:10px; padding:1px 5px; margin-left:3px; font-weight:600;">' + step.sci + '</span>';
           }
@@ -9867,6 +10613,8 @@ async function findPath() {
         html += '</div>';
       });
       html += '<div class="path-note">Viability = estimated probability the chain would pass a warm introduction at each step (each person would take the call). Multiple alternate paths shown — your own knowledge may favor a different one.</div>';
+      if (window.HC_GUEST && !state.src.fromContacts)
+        html += HC_BUILD_CTA.replace('Not finding what you want?', 'Want the path from you, not a public figure?');
     }
     document.getElementById('results').innerHTML = html;
     if (data.paths && data.paths.length > 0 && !data.narrative && !window.HC_GUEST) {
@@ -9882,10 +10630,12 @@ async function findPath() {
 // Guests' bot check (2026-12-30): show a Turnstile widget above the results;
 // once solved, /api/human sets a cookie for a few hours. Resolves true when
 // the cookie is set.
-function hcHumanCheck() {
+function hcHumanCheck(containerId) {
   return new Promise(resolve => {
-    const results = document.getElementById('results');
-    results.innerHTML = '<div id="human-check"><div class="no-path">One quick check that you&rsquo;re a person, then your search runs.</div><div id="human-widget"></div></div>';
+    const results = document.getElementById(containerId || 'results');
+    results.style.display = '';
+    results.innerHTML = '<div id="human-check"><div class="no-path">One quick check that you&rsquo;re a person, then '
+      + (containerId ? 'your contacts are checked' : 'your search runs') + '.</div><div id="human-widget"></div></div>';
     const start = () => {
       if (!window.turnstile) { setTimeout(start, 300); return; }
       window.turnstile.render('#human-widget', {
@@ -9905,6 +10655,43 @@ function hcHumanCheck() {
     if (!window.HC_TS_KEY) { resolve(false); return; }
     start();
   });
+}
+
+// --- Builders + anonymous contact paths (2026-12-31) ---------------------------
+// Where "Not finding what you want?" points: the builder page, or the contact
+// check below the results. A match's name is what the guest uploaded, so the
+// page may show it even though the server returns it as "A private individual".
+const HC_BUILD_CTA = '<div class="build-cta">Not finding what you want? '
+  + '<a href="/builders">Add to the network: become a builder</a>'
+  + (window.HC_GUEST ? ', or <a href="#psi-section" onclick="hcGoContacts(); return false;">start from your contacts</a>' : '')
+  + '.</div>';
+
+function hcGoContacts() {
+  const sec = document.getElementById('psi-section');
+  if (!sec) return;
+  sec.style.display = '';
+  sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function psiStartFrom(btn) {
+  const cand = psiRowCandidate(btn);
+  if (!cand) return;
+  state.src.selected = cand.name;
+  state.src.via = state.src.viaLabel = null;
+  state.src.fromContacts = true;
+  state.exclude = [];
+  document.getElementById('src-input').value = cand.name;
+  updateSelected('src');
+  updateButton();
+  const tgt = document.getElementById('tgt-input');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (state.tgt.selected) findPath();
+  else if (tgt) { tgt.focus(); tgt.placeholder = 'Who do you want to reach? (a public figure or organization)'; }
+}
+
+async function hcBuilderSignOut() {
+  await fetch('/builders/signout', { method: 'POST' }).catch(() => null);
+  location.href = '/';
 }
 
 async function fetchNarrative(topPath, gen) {
@@ -10672,7 +11459,7 @@ function psiWhois(btn) {
 
 async function psiNoneOfThese(btn) {
   btn.disabled = true;
-  const r = await fetch('/api/my/links/unmatched', {
+  const r = await fetch(ML_BASE + '/unmatched', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ contact: btn.dataset.contact, source: btn.dataset.source }),
   }).catch(() => null);
@@ -10739,10 +11526,27 @@ function initContactCheckUI() {
     note.textContent = baseNote + (isIOS
       ? ' Your browser needs a file: in Contacts, tap Share → Export vCard, then select that file here.'
       : ' Your browser can’t share contacts with websites directly — export them first (Contacts app → Settings/Menu → Export → .vcf), then select that file here.');
+  } else if (window.HC_GUEST) {
+    // Desktop guests and builders (2026-12-31): a contacts file (.vcf / .csv)
+    // exported from their phone, Google or Outlook contacts.
+    btn.style.display = '';
+    btn.textContent = '📇 Upload a contacts file';
+    btn.onclick = () => document.getElementById('psi-file').click();
+    note.textContent = baseNote + ' Export your contacts as a .vcf or .csv file (Google Contacts, Outlook or your phone), then select it here.';
   } else {
     // Desktop: no phone-contacts source available -- hide just that button,
     // LinkedIn import stays visible.
     btn.style.display = 'none';
+  }
+  if (window.HC_GUEST) {
+    document.getElementById('psi-guest-intro').style.display = 'block';
+    if (window.HC_BUILDER) {
+      document.getElementById('psi-builder-link').style.display = 'none';
+      const ex = document.getElementById('mylinks-export');
+      if (ex) ex.href = ML_BASE + '/export';
+    }
+    const q = new URLSearchParams(location.search);
+    if (q.has('contacts') || q.has('builder')) setTimeout(hcGoContacts, 300);
   }
 }
 
@@ -10769,10 +11573,12 @@ function contactPsiNamesAndInfo(contacts) {
 
 // --- My links (private-service beta) ---------------------------------------
 let myLinksEnabled = false;   // set once /api/my/links answers (user is in the beta)
+// builders (2026-12-31) use the same handlers under /api/builder/links
+const ML_BASE = window.HC_BUILDER ? '/api/builder/links' : '/api/my/links';
 async function myLinksLoad() {
   let res;
-  if (window.HC_GUEST) return;   // guests have no links (members only)
-  try { res = await fetch('/api/my/links'); } catch (e) { return; }
+  if (window.HC_GUEST && !window.HC_BUILDER) return;   // guests have no links
+  try { res = await fetch(ML_BASE); } catch (e) { return; }
   if (!res.ok) return;   // not in the beta: the panel stays hidden
   myLinksEnabled = true;
   const d = await res.json();
@@ -10879,7 +11685,7 @@ async function myLinksAccept() {
 }
 
 async function myLinkVisibility(id, visibility) {
-  const r = await fetch(`/api/my/links/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+  const r = await fetch(`${ML_BASE}/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
                                                 body: JSON.stringify({ visibility }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { alertLike(d.error || 'Could not change that link.'); return; }
@@ -10888,14 +11694,14 @@ async function myLinkVisibility(id, visibility) {
 
 async function myLinkWrongPerson(id, btn) {
   btn.disabled = true;
-  const r = await fetch(`/api/my/links/${id}/wrong-person`, { method: 'POST' });
+  const r = await fetch(`${ML_BASE}/${id}/wrong-person`, { method: 'POST' });
   if (!r.ok) { btn.disabled = false; alertLike('Could not change that link.'); return; }
   myLinksLoad();
 }
 
 async function myLinkDelete(id, btn) {
   btn.disabled = true;
-  const r = await fetch(`/api/my/links/${id}`, { method: 'DELETE' });
+  const r = await fetch(`${ML_BASE}/${id}`, { method: 'DELETE' });
   if (!r.ok) { btn.disabled = false; alertLike('Could not delete that link.'); return; }
   myLinksLoad();
 }
@@ -10949,7 +11755,7 @@ async function myWorlds() {
 }
 
 async function myLinksExisting(yes) {
-  const r = await fetch('/api/my/links/existing', {method: 'POST', headers: {'Content-Type': 'application/json'},
+  const r = await fetch(ML_BASE + '/existing', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                                    body: JSON.stringify({make_visible: !!yes})}).catch(() => null);
   const d = r ? await r.json().catch(() => ({})) : {};
   const ask = document.getElementById('ml-existing-ask');
@@ -11332,6 +12138,12 @@ async function checkContacts(names, emptyMessage, source = 'contacts', contactIn
   loading.innerHTML = `<span class="psi-spinner"></span> Checking ${names.length} contact${names.length === 1 ? '' : 's'}…`;
   try {
     if (!names.length) throw new Error(emptyMessage);
+    if (window.HC_GUEST) {
+      // guests pass the bot check before the server evaluates anything
+      const hs = await fetch('/api/human/status').then(r => r.json()).catch(() => ({ ok: true }));
+      if (!hs.ok && !(await hcHumanCheck('psi-result'))) throw new Error('The quick check didn’t finish. Please try again.');
+      loading.style.display = 'inline-block';
+    }
     // contactInfo (company/position from the file) never leaves the browser:
     // it only ranks same-named people. (Until 2026-11-17 it was shadowed by
     // the manifest metadata here and silently ignored.)
@@ -11363,9 +12175,14 @@ async function checkContacts(names, emptyMessage, source = 'contacts', contactIn
           : `<select class="psi-pick" onchange="psiPickChanged(this)" aria-label="Which ${escHtml(contact)}?">`
             + cands.map((c, i) => `<option value="${i}">${escHtml(c.name)}${c.org >= 0.5 ? ' ★' : ''}</option>`).join('')
             + '</select>';
-        const addBtn = top.tier === 'possible' ? '' :
-          ` <button class="add-me-btn${confident ? '' : ' psi-unsure'}" data-name="${escHtml(top.name)}" data-source="${source}" onclick="submitAddMe(this)">+ Add me</button>`;
-        const noneBtn = myLinksEnabled
+        // guests (2026-12-31) can't add links, only start a path from a match;
+        // builders get both
+        const guestOnly = window.HC_GUEST && !window.HC_BUILDER;
+        const startBtn = window.HC_GUEST
+          ? ` <button class="add-me-btn" onclick="psiStartFrom(this)">Start my path here</button>` : '';
+        const addBtn = (top.tier === 'possible' || guestOnly) ? startBtn :
+          ` <button class="add-me-btn${confident ? '' : ' psi-unsure'}" data-name="${escHtml(top.name)}" data-source="${source}" onclick="submitAddMe(this)">+ Add me</button>` + startBtn;
+        const noneBtn = (myLinksEnabled && !guestOnly)
           ? ` <button class="add-me-btn psi-none-btn" data-contact="${escHtml(contact)}" data-source="${source}" onclick="psiNoneOfThese(this)">None of these</button>`
           : '';
         const whois = ` <button class="whois-btn" title="Who is this?" aria-label="Who is this?" onclick="psiWhois(this)">ⓘ</button>`;
@@ -11382,13 +12199,18 @@ async function checkContacts(names, emptyMessage, source = 'contacts', contactIn
           + `<span class="psi-tier" style="color:#8b949e">(${tierLabel[top.tier]})</span>${whois}${addBtn}${noneBtn}`
           + (note ? `<div class="psi-note" style="margin:0 0 4px 1.2em;">${note}</div>` : '') + '</div>';
       }).join('');
-      const selectAllBtn = addableCount > 1
+      const guestOnly = window.HC_GUEST && !window.HC_BUILDER;
+      const selectAllBtn = (addableCount > 1 && !guestOnly)
         ? ` <button id="select-all-btn" class="add-me-btn" onclick="selectAllAddMe()">✓ Add all ${addableCount} clear matches</button>`
         : '';
       addMeSubmittedCount = 0;
       const doneBtn = ` <button class="add-me-btn" onclick="psiDone()" title="Close this list; your added contacts are in My links">Done</button>`;
+      const howTo = guestOnly
+        ? `Pick someone you know and press "Start my path here", then choose who you want to reach. `
+          + `To add these people to the network for everyone, <a href="/builders">become a builder</a>.`
+        : `Only use "+ Add me" for people who’d actually take your call today — not a casual or stale contact you just happen to have saved.`;
       result.innerHTML = `<strong>${matchedContacts.length} of ${names.length} contact${names.length === 1 ? '' : 's'} found:</strong>${selectAllBtn}${doneBtn}`
-        + `<div class="psi-note" style="margin:6px 0;">Only use "+ Add me" for people who’d actually take your call today — not a casual or stale contact you just happen to have saved.</div>`
+        + `<div class="psi-note" style="margin:6px 0;">${howTo}</div>`
         + rows + warningHtml
         + `<div style="margin-top:8px;">${doneBtn}</div>`;
     }
@@ -11477,6 +12299,21 @@ initContactCheckUI();
 </body>
 </html>
 """
+
+
+# Builders (2026-12-31) manage their links through /api/builder/links/..., the
+# same handlers as /api/my/links/...: Cloudflare Access still covers /api/my
+# (members), and builders have no Access login. _ml_guard accepts a builder
+# session on these paths only.
+def _add_builder_link_routes():
+    from fastapi.routing import APIRoute
+    for r in list(app.routes):
+        if isinstance(r, APIRoute) and r.path.startswith("/api/my/links"):
+            app.add_api_route(r.path.replace("/api/my/links", "/api/builder/links", 1), r.endpoint,
+                              methods=list(r.methods), include_in_schema=False)
+
+
+_add_builder_link_routes()
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
