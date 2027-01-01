@@ -4811,6 +4811,7 @@ function bShow(id) {
 async function bPost(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
+  if (!r.ok && !d.error) d.error = 'Something went wrong (error ' + r.status + '). Please try again in a minute.';
   return { ok: r.ok, d };
 }
 async function bStart(e) {
@@ -5252,7 +5253,9 @@ async def builders_phone_start(req: BuilderPhone, request: Request):
             q = _builder_sms_hits[ph]
             if q:
                 q.pop()
-        return JSONResponse(status_code=502, content={"success": False, "error": "We couldn't text that number. Check it and try again."})
+        # 400, not 502: the proxy replaces 5xx bodies, and the page then showed nothing (2027-01-01)
+        return JSONResponse(status_code=400, content={"success": False, "error": "We couldn't send a text to that number. "
+                            "Check the number and try again; if it still fails, our texting is having trouble, so please try later."})
     return {"success": True, "message": f"We texted a code to the number ending {phone[-4:]}."}
 
 

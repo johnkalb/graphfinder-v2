@@ -418,7 +418,7 @@ def test_failed_text_does_not_use_up_the_limit(client, builders_on, monkeypatch)
     client.cookies.set(pf._BUILDER_COOKIE, _cookie_value(r, pf._BUILDER_COOKIE))
     good = pf._twilio_verify
     monkeypatch.setattr(pf, "_twilio_verify", lambda action, phone, code=None: (False, "403 code=60410 x"))
-    assert client.post("/builders/phone/start", json={"phone": "(646) 555-0188"}, headers=h).status_code == 502
+    assert client.post("/builders/phone/start", json={"phone": "(646) 555-0188"}, headers=h).status_code == 400
     monkeypatch.setattr(pf, "_twilio_verify", good)
     assert client.post("/builders/phone/start", json={"phone": "(646) 555-0188"}, headers=h).status_code == 200
     client.cookies.clear()
