@@ -5072,7 +5072,13 @@ def _twilio_verify(action: str, phone: str, code: Optional[str] = None) -> tuple
     try:
         if action == "send":
             r = requests.post(base + "/Verifications", data={"To": phone, "Channel": "sms"}, auth=(sid, tok), timeout=15)
-            return r.status_code in (200, 201), str(r.status_code)
+            if r.status_code in (200, 201):
+                return True, str(r.status_code)
+            try:   # Twilio's error code + message (no secrets in them), for the log
+                j = r.json() or {}
+                return False, f"{r.status_code} code={j.get('code')} {str(j.get('message'))[:200]}"
+            except Exception:
+                return False, str(r.status_code)
         r = requests.post(base + "/VerificationCheck", data={"To": phone, "Code": code}, auth=(sid, tok), timeout=15)
         return r.status_code == 200 and (r.json() or {}).get("status") == "approved", str(r.status_code)
     except Exception as e:
@@ -5242,6 +5248,10 @@ async def builders_phone_start(req: BuilderPhone, request: Request):
     ok, detail = await asyncio.get_running_loop().run_in_executor(None, _twilio_verify, "send", phone)
     if not ok:
         logger.warning("BUILDER sms send failed: %s", detail)
+        with _builder_lock:   # a failed send doesn't use up the builder's texts
+            q = _builder_sms_hits[ph]
+            if q:
+                q.pop()
         return JSONResponse(status_code=502, content={"success": False, "error": "We couldn't text that number. Check it and try again."})
     return {"success": True, "message": f"We texted a code to the number ending {phone[-4:]}."}
 

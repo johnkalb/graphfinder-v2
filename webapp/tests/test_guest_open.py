@@ -406,3 +406,19 @@ def test_guest_contact_budget(monkeypatch):
 def test_guest_page_has_build_links(client):
     r = client.get("/", headers=HOO)
     assert 'href="/builders"' in r.text and "psi-guest-intro" in r.text
+
+
+def test_failed_text_does_not_use_up_the_limit(client, builders_on, monkeypatch):
+    """2027-01-01: Twilio refused the first text (403) and the retry got 'too many texts'."""
+    client.cookies.clear()
+    h = {**HOO, "CF-Connecting-IP": "203.0.113.70"}
+    client.post("/builders/start", json={"name": "Retry Person", "email": "retry.person@example.com", "agree": True}, headers=h)
+    code = _re.search(r"\b(\d{6})\b", builders_on[-1][1]).group(1)
+    r = client.post("/builders/verify-email", json={"email": "retry.person@example.com", "code": code}, headers=h)
+    client.cookies.set(pf._BUILDER_COOKIE, _cookie_value(r, pf._BUILDER_COOKIE))
+    good = pf._twilio_verify
+    monkeypatch.setattr(pf, "_twilio_verify", lambda action, phone, code=None: (False, "403 code=60410 x"))
+    assert client.post("/builders/phone/start", json={"phone": "(646) 555-0188"}, headers=h).status_code == 502
+    monkeypatch.setattr(pf, "_twilio_verify", good)
+    assert client.post("/builders/phone/start", json={"phone": "(646) 555-0188"}, headers=h).status_code == 200
+    client.cookies.clear()
