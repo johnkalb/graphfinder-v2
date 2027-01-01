@@ -1,20 +1,20 @@
 {
  "files": {
   "webapp/data/centrality_extras.json.gz": {
-   "sha256": "02bf21ee208a80c922dee7fc1e591443034cf31a102727fcf9d6871f6fb9e461",
-   "size": 413
+   "sha256": "281b8b9fab8d6d7bd9f9971d965b91bc37d543ae6d285f1d509fc3406fc47897",
+   "size": 409
   },
   "webapp/data/compact_names.json.gz": {
-   "sha256": "b32f3be7e6640accdacbf22f14942300761285bb40a6a3a5a64cc6e90c42b496",
-   "size": 63454626
+   "sha256": "88c2fba185378ded905251cb85228bba14f61312938eb1ba50eaf714fc648bf4",
+   "size": 63472824
   },
   "webapp/data/congress_ties.json.gz": {
-   "sha256": "db78831cae644f7377b6694fc3c3da255c023dac6d62f1f66b394d127fd3d4fa",
+   "sha256": "b452a32dea839415e637bda401634a3578ec813e053a3b5805ee82259c3f6f81",
    "size": 551572
   },
   "webapp/data/crawlie_facts.json.gz": {
-   "sha256": "4c335d09eca5bba6f2bd0126ee8a00aecb40469d9d95c476cabbfce8274e53d9",
-   "size": 13996
+   "sha256": "b402cf4ad7732c39ecec86510c6b2b90cf0a2a7c4751f6075bc49c3e0b4d2539",
+   "size": 13720
   },
   "webapp/data/detail/cmte_totals.tsv.gz": {
    "sha256": "82704b7abe3dfd2b7f8bb4de41d23ef6c6c5cc7c69828a3abd61f05c312f679a",
@@ -33,7 +33,7 @@
    "size": 46749925
   },
   "webapp/data/detail/leadership.tsv.gz": {
-   "sha256": "b4c068a1211df4f9b4a87ff0874b695c0d22594ebc259bacb8dd9ecf300e90f5",
+   "sha256": "d220b2310e82f790163554411db4fb3eed6ff245d79c2a93fdca3405ca7c9a74",
    "size": 54374659
   },
   "webapp/data/detail/lobbying.tsv.gz": {
@@ -49,28 +49,28 @@
    "size": 3444992
   },
   "webapp/data/graph_scored.json.gz": {
-   "sha256": "c0260bc4e918e470f296eba6970023ea45ef7139a7c72d87ec71d3b55bcdc412",
-   "size": 90201721
+   "sha256": "2dee0725d39cefc09acf801cbfc9d96cc9dba1a34336c1e9cdca088927edb4a4",
+   "size": 90219742
   },
   "webapp/data/group_rankings.json.gz": {
-   "sha256": "3fe2c376108a44ab1795d4533ead3698fd2e746219543d6ae5f6000465a65991",
-   "size": 1671
+   "sha256": "6a30199da94fc98a69d0616bdded2f31fd3636e2a1c5dc0ac48226fefa09001b",
+   "size": 1673
   },
   "webapp/data/hill_members.json.gz": {
-   "sha256": "8bb2467cc557c1cd862f5a1fd7bc05a294ee0df1c42d60cc099946d1c66fb7bc",
-   "size": 17900
+   "sha256": "30d454ebc4ff25a101fea48e6d2603c31772be16e0894d64fba8a9fc156cbf4a",
+   "size": 17895
   },
   "webapp/data/search_index.json.gz": {
-   "sha256": "2075b57c2a8065359abd3b2e652359b7103f040e56115159166477f8cb4bd446",
-   "size": 60775972
+   "sha256": "69b26d9a026e95ba504a160379ced76cba1db95cb7758b892c28ca267214623d",
+   "size": 60790025
   },
   "webapp/data/verified_people.json.gz": {
-   "sha256": "a8299be207b0c3021ef148033972fa51c151320e328f0cf670b1b578dcb1f7ec",
+   "sha256": "f7aba43bb5a05b885146606f920567a0d3b6eafcd5c0de00443c0a54b882a454",
    "size": 1534668
   },
   "webapp/data/worlds_data.json.gz": {
-   "sha256": "31ef27947b60f2da7518b2caafbb949d1a722124657c8e696f6c4119216e2dde",
-   "size": 2461160
+   "sha256": "7dc3c0afa2bd37e4b27b8cab5a6fbd125f79e7f5b6a5063980d18a70da5848fa",
+   "size": 2484580
   }
  }
 }
